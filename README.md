@@ -48,6 +48,11 @@ The slider sets how much a dismount "costs".
 
 An e-bike with a motor over 0.25 kW is legally a moped. That isn't supported.
 
+**No passengers on an СИМ.** The new 24.8 adds "перевозить пассажиров на средстве индивидуальной
+мобильности" to what is forbidden. So a pedal-assist e-bike, including a cargo e-bike with a kid
+in the box, may not carry passengers. A plain bicycle still may, if it is built for it. The UI says
+this for the e-bike and both cargo types.
+
 Two cargo types are marked **⚠ restricted** in the UI:
 
 - **Cargo e-bike (2 wheels):** an СИМ, but over 35 kg, so **no pavements** (24.21). Pavements
@@ -78,6 +83,12 @@ Also modelled:
 - 24.6¹: you can only cross a carriageway on a bike crossing, otherwise on foot. Footways and pavements are walk-only, so a `footway=crossing` is crossed on foot.
 - One-way streets (respecting `oneway:bicycle=no` and contraflow lanes), steps, and cobbles (`surface=sett` is common in SPb; an e-bike slows down less on them).
 - Drawbridges (`bridge=movable`), with an option to avoid them at night.
+- How bike paths connect. In St Petersburg's OSM data, cycle paths usually meet the street through a few metres of footway or a pedestrian crossing. So:
+  - footway pieces within 60 m of a bike path (measured along footways) are ridden as slow "links";
+  - untagged `highway=path` is rideable (OSM's Russian default);
+  - pedestrian crossings (`footway=crossing`) stay walk-only. From 2027 you may only cross a carriageway on a bike at a bike crossing, otherwise on foot (24.6¹).
+
+  Without dismounting, 11% of separate bike paths are cut off (26% before the links). With the "dismount at pedestrian crossings" option, practically none are. Many paths run along one side of a street or bridge, so getting onto them from the other side means a crossing or a left turn. That's why, under the 2027 rules, routes often skip them unless that option is on.
 - Bicycle zones (sign 5.39). These are almost never mapped in OSM, so draw them in `data/bike_zones.geojson`.
 
 ## Deploy
@@ -115,7 +126,13 @@ cached copy, so one failed download doesn't break the deploy.
 
 - Start and finish snap to the nearest point on a street the chosen vehicle can ride (within ~120 m), so routes begin and end mid-street. A pavement wins only if no rideable street is nearby. In St Petersburg pavements are mapped as separate footways, so snapping to the nearest node used to land on them and force a walk.
 - When the route includes walking, the app checks whether it can be avoided at all. If not, it labels it "иначе не доехать": no ride-only way in exists (a footway link, a one-way street, or a destination that needs a left turn).
-- Turn detection uses geometry only (plus "same street name round a bend = not a turn"). Complex junctions, slip roads and dual carriageways can be misclassified.
+- Turn detection uses geometry only:
+  - Following the same street name through a junction counts as straight only for bends up to 60°. At the end of a divided road, the "same street" continues on the opposite carriageway, and that is a U-turn.
+  - A U-turn is caught even where the road isn't a junction.
+  - Turns through short connectors (under 30 m between junctions: medians, slip roads, crossings) are judged as one manoeuvre, up to 6 connectors / 100 m. Two 35° left bends are a left turn.
+  - Doubling back within 60 m through short pieces is a U-turn when you end up on the same road: the same street name, the other carriageway, or the pavement alongside. Two right turns onto a *different* street a short block away are allowed. This stops tiny loops round a bit of pavement or a median end.
+  - E-bikes (СИМ) may ride pavements (24.21), but not across zebra crossings. 24.6¹ applies to them too: cross on a bike crossing, otherwise on foot.
+  - Remaining grey area: on long runs of very short pieces (pavements around big crossings, squares) a reversal can still slip through. A random-route audit finds one in roughly 10–15% of routes, all in such places.
 - Whether a separate cycle path counts as a "road" for 24.8 is open to interpretation. There's a checkbox to treat them as exempt.
 - For СИМ, "only where there's no bike path" (24.21) is approximated with costs: pavements are slower and more "stressful" than bike paths, but they aren't forbidden next to a bike path.
 - Restricted zones for СИМ (sign 5.43) aren't mapped in OSM.

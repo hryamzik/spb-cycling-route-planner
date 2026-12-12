@@ -33,7 +33,7 @@ function run(from, to, options) {
   if (!res) return { error: 'Маршрут не найден' };
   // is the walking part unavoidable? (no route at all without dismounting)
   let walkForced = false;
-  if (res.stats.walkM > 0) walkForced = !graph.route(s, t, { ...options, allowWalk: false });
+  if (res.stats.walkM > 0) walkForced = !graph.route(s, t, { ...options, allowWalk: false, walkCrossings: false });
   const pts = res.stats.points.map((p) => ({ type: p.type, coord: [graph.lon[p.node], graph.lat[p.node]] }));
   return {
     geojson: graph.toGeoJSON(res, { rules: options.rules }),

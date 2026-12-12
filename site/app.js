@@ -39,8 +39,12 @@ function addLayers() {
     layout: { visibility: vis, 'line-cap': 'round' }, paint: { 'line-color': '#2da44e', 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 1, 16, 3.5], 'line-opacity': 0.8 } });
   add({ id: 'infra-lane', type: 'line', source: 'infra', filter: ['==', ['get', 'kind'], 'lane'],
     layout: { visibility: vis }, paint: { 'line-color': '#2da44e', 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 1, 16, 3.5], 'line-dasharray': [2, 1.5], 'line-opacity': 0.8 } });
+  // comparison route (current rules): purple, with a white casing, shifted a few pixels to the side
+  // so it stays visible where both routes use the same street
+  add({ id: 'cmp-casing', type: 'line', source: 'cmp', layout: { 'line-cap': 'round', 'line-join': 'round' },
+    paint: { 'line-color': '#ffffff', 'line-width': 7, 'line-offset': 5 } });
   add({ id: 'cmp-line', type: 'line', source: 'cmp', layout: { 'line-cap': 'round', 'line-join': 'round' },
-    paint: { 'line-color': '#8a8f98', 'line-width': 5, 'line-opacity': 0.55 } });
+    paint: { 'line-color': '#8250df', 'line-width': 4, 'line-offset': 5, 'line-dasharray': [2, 1.2] } });
   add({ id: 'route-casing', type: 'line', source: 'route', layout: { 'line-cap': 'round', 'line-join': 'round' },
     paint: { 'line-color': '#ffffff', 'line-width': 8 } });
   add({ id: 'route-ride', type: 'line', source: 'route', filter: ['==', ['get', 'mode'], 'ride'],
@@ -119,9 +123,9 @@ $('showInfra').addEventListener('change', () => {
 });
 const PROFILE_NOTES = {
   bike: { text: 'Едет по велодорожкам, велополосам и правому краю проезжей части. По тротуарам — только пешком.' },
-  ebike: { text: 'Педальный ассист до 0,25 кВт и 25 км/ч — по ПДД 2027 это средство индивидуальной мобильности: можно по тротуарам, где нет велодорожки, но не по проезжей части с ограничением выше 60 км/ч.' },
-  cargo: { warn: true, text: 'СИМ тяжелее 35 кг: ехать по тротуарам нельзя (п. 24.21), по проезжей части — только где ограничение не выше 60 км/ч. При коммерческой доставке тротуары запрещены при любой массе. Скорость ниже, чем у обычного электровелосипеда.' },
-  trike: { warn: true, text: 'С 1 марта 2027 «велосипед» — только двухколесный (п. 1.2). Маршрут строится как для тяжелого СИМ с мотором до 0,25 кВт: без тротуаров и медленнее обычного электровелосипеда. Трицикл без мотора не подходит ни под одну категорию ПДД, а п. 1.7 запрещает на дорогах средства без установленных требований — уточните, прежде чем ехать.' },
+  ebike: { text: 'Педальный ассист до 0,25 кВт и 25 км/ч — по ПДД 2027 это средство индивидуальной мобильности: можно по тротуарам, где нет велодорожки, но не по проезжей части с ограничением выше 60 км/ч. Пассажиров возить нельзя (п. 24.8).' },
+  cargo: { warn: true, text: 'СИМ тяжелее 35 кг: ехать по тротуарам нельзя (п. 24.21), по проезжей части — только где ограничение не выше 60 км/ч. При коммерческой доставке тротуары запрещены при любой массе. Пассажиров возить нельзя — в том числе детей в кузове (п. 24.8). Скорость ниже, чем у обычного электровелосипеда.' },
+  trike: { warn: true, text: 'С 1 марта 2027 «велосипед» — только двухколесный (п. 1.2). Маршрут строится как для тяжелого СИМ с мотором до 0,25 кВт: без тротуаров и медленнее обычного электровелосипеда. Как СИМ он не может возить пассажиров, в том числе детей в кузове (п. 24.8). Трицикл без мотора не подходит ни под одну категорию ПДД, а п. 1.7 запрещает на дорогах средства без установленных требований — уточните, прежде чем ехать.' },
 };
 function updateProfileNote() {
   const v = document.querySelector('input[name=profile]:checked').value;
@@ -147,6 +151,7 @@ function options() {
     profile: document.querySelector('input[name=profile]:checked').value,
     infraPreference: Number($('infraPref').value),
     allowWalk: $('allowWalk').checked,
+    walkCrossings: $('walkCrossings').checked || $('allowWalk').checked,
     avoidMovableBridges: $('bridges').checked,
     pathsExempt: $('paths').checked,
     dismountPenalty: Math.round(d * 0.6),
@@ -196,7 +201,7 @@ function draw(m) {
   const { main, compare } = m;
   if (main.error) {
     clearRoute();
-    status(main.error === 'Маршрут не найден' && !options().allowWalk
+    status(main.error === 'Маршрут не найден' && !options().allowWalk && !options().walkCrossings
       ? 'Без спешивания сюда не доехать: мешает пеший участок или запрет левых поворотов. Разрешите спешиваться или сдвиньте точку.'
       : main.error);
     return;

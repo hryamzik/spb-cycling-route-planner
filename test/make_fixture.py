@@ -59,6 +59,16 @@ ways.append((wid, [8000, 8001], {"highway": "residential", "name": "Far side"}))
 nodes.append((8100, LON0 + N * DLON, LAT0))
 ways.append((wid, [nid(0, N - 1), 8100], {"highway": "footway", "name": "Garden path"})); wid += 1
 
+# a bike path south of the grid, joined to Row 0 only by a 15 m footway (an "access link"),
+# and a second bike path joined only by a 90 m footway (too long to count as a link)
+nodes += [(8200, LON0 + 1 * DLON, LAT0 - 0.000135), (8201, LON0 + 3 * DLON, LAT0 - 0.000135),
+          (8202, LON0 + 2 * DLON, LAT0 - 0.000135),
+          (8300, LON0 + 4 * DLON, LAT0 - 0.0008), (8301, LON0 + 4 * DLON, LAT0 - 0.0018)]
+ways.append((wid, [nid(0, 2), 8202], {"highway": "footway"})); wid += 1
+ways.append((wid, [8200, 8202, 8201], {"highway": "cycleway", "name": "South bike path"})); wid += 1
+ways.append((wid, [nid(0, 4), 8300], {"highway": "footway", "footway": "sidewalk"})); wid += 1
+ways.append((wid, [8300, 8301], {"highway": "cycleway", "name": "Far bike path"})); wid += 1
+
 with open(sys.argv[1], "w", encoding="utf-8") as f:
     f.write("<?xml version='1.0' encoding='UTF-8'?>\n<osm version='0.6' generator='fixture'>\n")
     for n, lon, lat in nodes:

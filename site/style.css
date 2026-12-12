@@ -21,7 +21,7 @@ output { min-width: 2.5em; text-align: right; font-variant-numeric: tabular-nums
 .row { display: flex; gap: 10px; margin-bottom: 8px; }
 .swatch { flex: none; width: 6px; border-radius: 3px; }
 .swatch.ride { background: linear-gradient(#1f6feb 60%, #e8590c 60%); }
-.swatch.cmp { background: #8a8f98; }
+.swatch.cmp { background: #8250df; }
 .title { font-weight: 600; }
 .stats { color: #424a53; font-variant-numeric: tabular-nums; }
 .delta { font-weight: 600; margin: 4px 0 0; }

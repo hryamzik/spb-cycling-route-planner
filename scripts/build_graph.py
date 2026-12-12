@@ -75,8 +75,12 @@ STEPS_KMH = 2.0
 SIDEPATH_STRESS = 2.5   # carriageway next to a separately mapped cycle track
 
 F_RIDE_FWD, F_RIDE_BWD, F_WALK, F_ROAD, F_TRAM, F_MOVABLE, F_STEPS = 1, 2, 4, 8, 16, 32, 64
-F_INFRA_FWD, F_INFRA_BWD, F_EBIKE_FWD, F_EBIKE_BWD, F_SIDEPATH, F_PAVEMENT = (
-    128, 256, 512, 1024, 2048, 4096)
+F_INFRA_FWD, F_INFRA_BWD, F_EBIKE_FWD, F_EBIKE_BWD, F_SIDEPATH, F_PAVEMENT, F_LINK, F_CROSSING = (
+    128, 256, 512, 1024, 2048, 4096, 8192, 16384)
+# Short footway pieces that join a bike path to the network are ridden (see build()).
+LINK_MAX_M = 60.0   # measured along footways from the bike path
+LINK_KMH = 10.0
+LINK_STRESS = 1.6
 
 
 def _speed(v):
@@ -146,10 +150,14 @@ def classify(tags):
             # 24.1/24.2: cyclists ride on cycle paths, not on footways,
             # unless the path is signed for bicycles.
             ride_ok = bicycle in YES
-            if hw == "path" and bicycle == "" and tags.get("segregated") in ("yes", "no"):
+            # OSM's Russian defaults: highway=path is open to bicycles unless tagged otherwise
+            if hw == "path" and bicycle == "":
                 ride_ok = True
-            # 24.21: СИМ may use pavements, footways and pedestrian zones
-            ebike_ok = hw not in ("steps", "corridor")
+                stress = 1.1
+            # 24.21: СИМ may use pavements, footways and pedestrian zones, but 24.6.1 (2027):
+            # a carriageway is crossed on a bike crossing, otherwise on foot
+            is_crossing = tags.get("footway") == "crossing" or "crossing" in tags
+            ebike_ok = hw not in ("steps", "corridor") and (not is_crossing or bicycle in YES)
     elif hw in FAST_ROADS:
         if bicycle not in YES:
             return None
@@ -221,7 +229,10 @@ def classify(tags):
                       (not road and ebike_ok and not ride_ok, F_PAVEMENT),
                       ("tram" in tags.get("embedded_rails", ""), F_TRAM),
                       (tags.get("bridge") == "movable" or "bridge:movable" in tags, F_MOVABLE),
-                      (hw == "steps", F_STEPS)):
+                      (hw == "steps", F_STEPS),
+                      # a pedestrian crossing of a carriageway (24.6.1: cross on foot)
+                      (hw in ("footway", "path") and (tags.get("footway") == "crossing" or "crossing" in tags)
+                       and not ride_ok, F_CROSSING)):
         if cond:
             flags |= bit
 
@@ -236,6 +247,9 @@ def classify(tags):
         "lanes_f": lanes_f,
         "lanes_b": lanes_b,
         "name": tags.get("name", "") or tags.get("ref", ""),
+        # may become a short access link to a bike path (not a road crossing: 24.6.1)
+        "link_ok": hw in ("footway", "pedestrian") and tags.get("footway") != "crossing"
+                   and "crossing" not in tags and bicycle not in NO and access not in NO,
     }
 
 
@@ -396,6 +410,45 @@ def near_tram(pts, grid, cell):
 
 # ---------------------------------------------------------------- building
 
+def make_links(E, cand):
+    """In OSM a cycle path usually meets the street through a few metres of footway or
+    pavement. Footway pieces within LINK_MAX_M of a bike path (measured along footways)
+    become rideable "links", slow and costly so they are not used as shortcuts."""
+    import heapq
+    bike = [i for i in range(len(E["a"])) if E["fl"][i] & (F_INFRA_FWD | F_INFRA_BWD) and not E["fl"][i] & F_ROAD]
+    adj = defaultdict(list)
+    for i in cand:
+        adj[E["a"][i]].append(i)
+        adj[E["b"][i]].append(i)
+    dist = {}
+    heap = []
+    for i in bike:
+        for v in (E["a"][i], E["b"][i]):
+            if v in adj and dist.get(v, 1e9) > 0:
+                dist[v] = 0.0
+                heap.append((0.0, v))
+    heapq.heapify(heap)
+    while heap:
+        d, v = heapq.heappop(heap)
+        if d > dist.get(v, 1e9):
+            continue
+        for i in adj[v]:
+            w = E["b"][i] if E["a"][i] == v else E["a"][i]
+            nd = d + E["len"][i] / 10
+            if nd <= LINK_MAX_M and nd < dist.get(w, 1e9):
+                dist[w] = nd
+                heapq.heappush(heap, (nd, w))
+    made = 0
+    for i in cand:
+        L = E["len"][i] / 10
+        if min(dist.get(E["a"][i], 1e9), dist.get(E["b"][i], 1e9)) + L <= LINK_MAX_M:
+            E["fl"][i] |= F_RIDE_FWD | F_RIDE_BWD | F_LINK
+            E["tb"][i] = round(L / (LINK_KMH / 3.6) * 10)
+            E["sb"][i] = round(LINK_STRESS * 100)
+            made += 1
+    return made
+
+
 def build(src, zones_path=None, bbox=None):
     t0 = time.time()
     c = Collector(bbox)
@@ -422,6 +475,8 @@ def build(src, zones_path=None, bbox=None):
     names, name_ix = [], {}
     E = defaultdict(list)
 
+    link_cand = []   # edge indices of footway pieces that could become access links
+
     for props, nodes in c.ways:
         start = 0
         for i in range(1, len(nodes)):
@@ -443,12 +498,15 @@ def build(src, zones_path=None, bbox=None):
                     name_ix[nm] = len(names)
                     names.append(nm)
                 kmh, ekmh = props["ride_kmh"], props["ebike_kmh"]
+                stress = props["stress"]
+                if props["link_ok"] and not flags & (F_RIDE_FWD | F_RIDE_BWD) and length <= LINK_MAX_M:
+                    link_cand.append(len(E["a"]))
                 E["a"].append(a)
                 E["b"].append(b)
                 E["len"].append(round(length * 10))                                # decimetres
                 E["tb"].append(round(length / (kmh / 3.6) * 10) if kmh else 0)     # bike, ds
                 E["te"].append(round(length / (ekmh / 3.6) * 10) if ekmh else 0)   # e-bike, ds
-                E["sb"].append(round(props["stress"] * 100))
+                E["sb"].append(round(stress * 100))
                 E["se"].append(round(props["estress"] * 100))
                 E["wt"].append(round(length / (props["walk_kmh"] / 3.6) * 10))
                 E["cls"].append(props["cls"])
@@ -466,6 +524,7 @@ def build(src, zones_path=None, bbox=None):
                     px, py = ix, iy
                 E["geo"].append(geo)
 
+    links = make_links(E, link_cand)
     zones = load_zones(zones_path)
     node_flags = [0] * len(node_lon)
     if zones:
@@ -484,6 +543,7 @@ def build(src, zones_path=None, bbox=None):
         },
         "edges": dict(E),
     }
+    print(f"{links} short footway links to bike paths made rideable", file=sys.stderr)
     print(f"graph: {len(node_lon)} nodes, {len(E['a'])} edges, "
           f"{sum(node_flags)} nodes in bike zones, {time.time()-t0:.1f}s", file=sys.stderr)
     return out

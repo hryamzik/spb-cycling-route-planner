@@ -9,6 +9,8 @@
 export const F = {
   RIDE_FWD: 1, RIDE_BWD: 2, WALK: 4, ROAD: 8, TRAM: 16, MOVABLE: 32, STEPS: 64,
   INFRA_FWD: 128, INFRA_BWD: 256, EBIKE_FWD: 512, EBIKE_BWD: 1024, SIDEPATH: 2048, PAVEMENT: 4096,
+  LINK: 8192, // short footway piece joining a bike path, ridden slowly
+  CROSSING: 16384, // pedestrian crossing of a carriageway
 };
 
 // Vehicle profiles. The graph stores permissions and times for two base
@@ -49,6 +51,7 @@ export const DEFAULTS = {
   leftAngle: 40,        // degrees; a turn sharper than this to the left is a left turn
   uturnAngle: 150,      // degrees
   allowWalk: false,     // true: may dismount and push the bike (left turns, footways)
+  walkCrossings: false, // true: may dismount just to walk across pedestrian crossings (24.6.1)
   walkFactor: 1.6,      // pushing a bike is less pleasant than riding: weight on walking time
   dismountPenalty: 150, // deciseconds
   remountPenalty: 100,
@@ -56,6 +59,10 @@ export const DEFAULTS = {
 };
 
 const RIDE = 0, WALK = 1;
+const SAME_STREET_MAX_BEND = 60; // degrees
+const CONNECTOR_MAX_M = 30;      // edges shorter than this between junctions are connectors
+const CHAIN_MAX = 6, CHAIN_MAX_M = 100; // a run of connectors is judged as one manoeuvre up to this
+const REVERSAL_MAX_M = 60;       // doubling back within this distance (through short pieces) is a U-turn
 
 export class Graph {
   constructor(data) {
@@ -98,7 +105,7 @@ export class Graph {
     const degOf = (mask, noPavement = false) => {
       const d = new Uint8Array(this.N);
       for (let i = 0; i < this.M; i++) {
-        if (!(this.fl[i] & mask) || (noPavement && (this.fl[i] & F.PAVEMENT))) continue;
+        if (!(this.fl[i] & mask) || (noPavement && (this.fl[i] & F.PAVEMENT)) || (this.fl[i] & F.CROSSING)) continue;
         if (d[this.a[i]] < 255) d[this.a[i]]++;
         if (this.a[i] !== this.b[i] && d[this.b[i]] < 255) d[this.b[i]]++;
       }
@@ -126,7 +133,11 @@ export class Graph {
   }
   canRide(de) {
     const f = this.fl[de >> 1];
-    return (f & (de & 1 ? this._bwd : this._fwd)) !== 0 && !(this._noPave && (f & F.PAVEMENT));
+    if ((f & (de & 1 ? this._bwd : this._fwd)) === 0) return false;
+    if (this._noPave && (f & F.PAVEMENT)) return false;
+    // 24.6.1 (2027) applies to СИМ too: a carriageway is crossed on a bike crossing, otherwise on foot
+    if (f & F.CROSSING) return false;
+    return true;
   }
   hasInfra(de) { return (this.fl[de >> 1] & (de & 1 ? F.INFRA_BWD : F.INFRA_FWD)) !== 0; }
   rideTime(e) { return this.spec.base === 'ebike' ? this.te[e] * this.spec.timeFactor : this.tb[e]; }
@@ -266,12 +277,33 @@ export class Graph {
    * Returns a time penalty in deciseconds, or -1 if the turn is forbidden.
    */
   turnCost(din, dout, v, o) {
-    if (this.rideDeg[v] < 3) return 0; // not a junction, just a bend
     let ang = this.turnAngle(din, dout);
-    // following the same street round a bend is not "turning"
+    const junction = this.rideDeg[v] >= 3;
+    const isU = Math.abs(ang) > o.uturnAngle;
+    // Not a junction: just a bend in the road, unless the road doubles back on itself
+    // (e.g. the two carriageways of a divided road meeting at its end).
+    if (!junction && !isU) return 0;
+    // Following the same street round a gentle bend is not "turning". Only gentle:
+    // at the end of a divided road the "same street" continues on the opposite
+    // carriageway, and that is a U-turn.
     const nIn = this.nm[din >> 1];
-    if (this.names[nIn] && this.nm[dout >> 1] === nIn && this._straightestSameName(din, v) === dout) ang = 0;
+    if (junction && !isU && Math.abs(ang) <= SAME_STREET_MAX_BEND && this.names[nIn] &&
+        this.nm[dout >> 1] === nIn && this._straightestSameName(din, v) === dout) ang = 0;
+    return this._judge(ang, din, dout, v, o);
+  }
 
+  /**
+   * A turn made through a short connector (across a median, a slip road) is one
+   * manoeuvre: two small left bends of 35° each are still a left turn.
+   * Returns the combined penalty or -1. Each single step must also be allowed.
+   */
+  comboCost(din, dmid, dout, o) {
+    const ang = ((this.turnAngle(din, dmid) + this.turnAngle(dmid, dout) + 540) % 360) - 180;
+    return this._judge(ang, din, dout, this.head(dmid), o);
+  }
+
+  /** Apply the rules to a turn of angle ang (negative = left). Penalty or -1. */
+  _judge(ang, din, dout, v, o) {
     const isU = Math.abs(ang) > o.uturnAngle;
     const isLeft = ang < -o.leftAngle;
     const tp = o.turnPenalty;
@@ -287,6 +319,31 @@ export class Graph {
     if ((this.fl[e] & F.ROAD) && ((this.fl[e] & F.TRAM) || this.lanesInDir(din) > 1)) return -1;
     return tp.left;
   }
+
+  /**
+   * Reversing direction through a few short pieces is a U-turn when you end up going back
+   * along the same road: same street name, or nameless pieces (pavements, loops, the other
+   * carriageway). Two right turns onto a different named street are just two right turns.
+   */
+  _isUturnOnto(din0, dout) {
+    const a = this.names[this.nm[din0 >> 1]], b = this.names[this.nm[dout >> 1]];
+    if (a && b) return a === b;                  // named streets: same street = U-turn
+    if (!a && !b) return true;                   // nameless loop, pavement to pavement
+    // one named, one nameless: a nameless pavement/path is part of the street it runs along;
+    // a nameless carriageway (side lane, service road) is a different road
+    const unnamed = a ? dout : din0;
+    return (this.fl[unnamed >> 1] & F.ROAD) === 0;
+  }
+
+  /** Any short edge: a reversal made through a run of these may be a U-turn. */
+  _isShort(de) { return this.len[de >> 1] < CONNECTOR_MAX_M; }
+
+  /** A short rideable edge between two junctions: turns through it are judged together. */
+  _isConnector(de) {
+    return this.len[de >> 1] < CONNECTOR_MAX_M && this.rideDeg[this.head(de)] >= 3 && this.rideDeg[this.tail(de)] >= 3;
+  }
+
+
 
   _straightestSameName(din, v) {
     const nIn = this.nm[din >> 1];
@@ -316,28 +373,72 @@ export class Graph {
     if (!srcSnap && !dstSnap && src === dst) return { legs: [], stats: emptyStats() };
     const rideCost = this._rideCosts(o);
     const vmax = this.spec.base === 'ebike' ? 22 / 3.6 / 0.95 : 17 / 3.6 / 0.95;
-    const walkOk = (de) => o.allowWalk && this.canWalk(de);
+    const walkOk = (de) => this.canWalk(de) && (o.allowWalk || (o.walkCrossings && (this.fl[de >> 1] & F.CROSSING) !== 0));
     const blocked = (de) => o.avoidMovableBridges && (this.fl[de >> 1] & F.MOVABLE);
     const walkCost = (de) => this.wt[de >> 1] * o.walkFactor;
 
     const S = 4 * this.M;
     const g = new Float64Array(S).fill(Infinity);
     const prev = new Int32Array(S).fill(-1);
+    const via = new Map(); // state -> connector edges ridden just before it (judged as one manoeuvre)
     const done = new Uint8Array(S);
     const heap = new Heap();
     const tl = dstSnap ? dstSnap.lon : this.lon[dst], ta = dstSnap ? dstSnap.lat : this.lat[dst];
     const h = (node) => (haversine(this.lon[node], this.lat[node], tl, ta) / vmax) * 10; // ds
-    const push = (s, cost, from) => {
-      if (cost < g[s]) { g[s] = cost; prev[s] = from; heap.push(cost + h(this.head(s >> 1)), s); }
+    const push = (s, cost, from, chain = null) => {
+      if (cost < g[s]) {
+        g[s] = cost; prev[s] = from; heap.push(cost + h(this.head(s >> 1)), s);
+        if (chain) via.set(s, chain); else via.delete(s);
+      }
     };
 
     // where along a directed edge a snapped point lies (0 = tail, 1 = head)
     const posOn = (snap, de) => (de & 1 ? 1 - snap.t : snap.t);
 
     // best way found so far to finish part-way along the target edge
-    let best = Infinity, bestFrom = -1, bestDe = -1, bestMode = 0;
-    const offer = (cost, from, de, mode) => {
-      if (cost < best) { best = cost; bestFrom = from; bestDe = de; bestMode = mode; }
+    let best = Infinity, bestFrom = -1, bestDe = -1, bestMode = 0, bestVia = null;
+    const offer = (cost, from, de, mode, chain = null) => {
+      if (cost < best) { best = cost; bestFrom = from; bestDe = de; bestMode = mode; bestVia = chain; }
+    };
+    // Ride on through a run of short pieces (< CONNECTOR_MAX_M), judging the manoeuvre as a
+    // whole: a reversal of more than uturnAngle made through short pieces is a U-turn (tiny
+    // loops of right turns round a bit of pavement, a jog round a median end), and between
+    // junctions the accumulated angle must also pass the left-turn rule (two 35° bends = left).
+    // hist: for the edge before the run and each piece so far, [edge, heading change since
+    // the run started, distance travelled at the end of that edge]. Doubling back relative to
+    // ANY of them within REVERSAL_MAX_M is a U-turn (not just relative to the start, since
+    // earlier turns can cancel out). connSum/connDin: turn accumulated over the current run of
+    // junction connectors and the edge before it (null when dcur is not a connector).
+    const throughConnectors = (s, dcur, cost, chain, hist, lenSum, connSum, connDin) => {
+      const w = this.head(dcur), hCur = hist[hist.length - 1][1];
+      for (let i = this.outStart[w]; i < this.outStart[w + 1]; i++) {
+        const d2 = this.out[i];
+        if (d2 === (dcur ^ 1) || blocked(d2) || rideCost[d2] < 0) continue;
+        const t2 = this.turnCost(dcur, d2, w, o);
+        if (t2 < 0) continue;
+        const a2 = this.turnAngle(dcur, d2), h2 = hCur + a2;
+        let reversed = false;
+        for (const [dk, hk, ek] of hist) {
+          if (lenSum - ek > REVERSAL_MAX_M || Math.abs(h2 - hk) <= o.uturnAngle) continue;
+          if (this._isUturnOnto(dk, d2) && this._judge(h2 > hk ? 180 : -180, dk, d2, w, o) < 0) { reversed = true; break; }
+        }
+        if (reversed) continue; // doubled back: a U-turn
+        if (connSum !== null) {
+          // left bends accumulated over junction connectors (two 35° bends = a left turn);
+          // reversals are judged above, rights are never banned
+          const acc = connSum + a2;
+          if (acc < -o.leftAngle && acc >= -o.uturnAngle && this._judge(acc, connDin, d2, w, o) < 0) continue;
+        }
+        const c = cost + t2 + rideCost[d2];
+        if (dstSnap && (d2 >> 1) === dstSnap.e) offer(cost + t2 + rideCost[d2] * posOn(dstSnap, d2), s, d2, RIDE, chain);
+        const L = lenSum + this.len[d2 >> 1];
+        if (this._isShort(d2) && chain.length < CHAIN_MAX && L <= CHAIN_MAX_M) {
+          const isConn = this._isConnector(d2);
+          throughConnectors(s, d2, c, [...chain, d2], [...hist, [d2, h2, L]], L,
+            isConn ? (connSum !== null ? connSum + a2 : a2) : null, isConn ? (connSum !== null ? connDin : dcur) : -1);
+        } else push(d2 * 2 + RIDE, c, s, chain);
+      }
+      if (!dstSnap && w === dst) push(dcur * 2 + RIDE, cost, s, chain.length > 1 ? chain.slice(0, -1) : null);
     };
 
     // ---- start states
@@ -391,8 +492,14 @@ export class Graph {
           if (m === RIDE) extra = this.turnCost(din, dout, v, o);
           else extra = o.remountPenalty;
           if (extra >= 0) {
-            push(dout * 2 + RIDE, base + extra + rc, s);
             if (onTarget) offer(base + extra + rc * frac, s, dout, RIDE);
+            if (m === RIDE && this._isShort(dout)) {
+              const a1 = this.turnAngle(din, dout), conn = this._isConnector(dout);
+              const L1 = this.len[dout >> 1];
+              throughConnectors(s, dout, base + extra + rc, [dout], [[din, 0, 0], [dout, a1, L1]], L1, conn ? a1 : null, conn ? din : -1);
+            } else {
+              push(dout * 2 + RIDE, base + extra + rc, s);
+            }
           }
         }
         if (walkOk(dout)) {
@@ -410,7 +517,8 @@ export class Graph {
       const states = [];
       if (bestFrom >= 0) for (let s = bestFrom; s >= 0; s = prev[s]) states.push(s);
       states.reverse();
-      legs = states.map((s) => ({ de: s >> 1, mode: s & 1, f0: 0, f1: 1 }));
+      legs = this._expand(states, via);
+      if (bestVia) for (const d of bestVia) legs.push({ de: d, mode: RIDE, f0: 0, f1: 1 });
       const last = { de: bestDe, mode: bestMode, f0: 0, f1: posOn(dstSnap, bestDe) };
       if (bestFrom === -2) last.f0 = posOn(srcSnap, bestDe); // same street
       legs.push(last);
@@ -419,11 +527,21 @@ export class Graph {
       const states = [];
       for (let s = found; s >= 0; s = prev[s]) states.push(s);
       states.reverse();
-      legs = states.map((s) => ({ de: s >> 1, mode: s & 1, f0: 0, f1: 1 }));
+      legs = this._expand(states, via);
     }
     if (srcSnap && legs.length && legs[0].de >> 1 === srcSnap.e) legs[0].f0 = posOn(srcSnap, legs[0].de);
     legs = legs.filter((l) => l.f1 - l.f0 > 1e-9 || legs.length === 1);
     return { legs, stats: this._stats(legs, o, popped) };
+  }
+
+  _expand(states, via) {
+    const legs = [];
+    for (const s of states) {
+      const chain = via.get(s);
+      if (chain) for (const d of chain) legs.push({ de: d, mode: RIDE, f0: 0, f1: 1 });
+      legs.push({ de: s >> 1, mode: s & 1, f0: 0, f1: 1 });
+    }
+    return legs;
   }
 
   _stats(legs, o, popped) {
@@ -442,8 +560,9 @@ export class Graph {
         const p = legs[i - 1], v = this.tail(de);
         if (p.mode === RIDE && mode === WALK) { st.dismounts++; st.timeS += o.dismountPenalty / 10; st.points.push({ node: v, type: 'dismount' }); }
         if (p.mode === WALK && mode === RIDE) { st.timeS += o.remountPenalty / 10; st.points.push({ node: v, type: 'remount' }); }
-        if (p.mode === RIDE && mode === RIDE && this.rideDeg[v] >= 3) {
-          const a = this.turnAngle(p.de, de);
+        const a = this.turnAngle(p.de, de);
+        if (p.mode === RIDE && mode === RIDE && Math.abs(a) > o.uturnAngle) st.lefts++;
+        else if (p.mode === RIDE && mode === RIDE && this.rideDeg[v] >= 3) {
           if (a < -o.leftAngle) st.lefts++;
           else if (a > o.leftAngle) st.rights++;
         }
