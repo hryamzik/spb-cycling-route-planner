@@ -54,6 +54,11 @@ nodes.append((8001, LON0, LAT0 + (N + 1) * DLAT))
 ways.append((wid, [nid(N - 1, 0), 8000], {"highway": "secondary", "name": "Bridge", "bridge": "movable"})); wid += 1
 ways.append((wid, [8000, 8001], {"highway": "residential", "name": "Far side"})); wid += 1
 
+# a dead-end garden footway off the south-east corner: reachable on foot,
+# or riding only by a vehicle allowed on pavements
+nodes.append((8100, LON0 + N * DLON, LAT0))
+ways.append((wid, [nid(0, N - 1), 8100], {"highway": "footway", "name": "Garden path"})); wid += 1
+
 with open(sys.argv[1], "w", encoding="utf-8") as f:
     f.write("<?xml version='1.0' encoding='UTF-8'?>\n<osm version='0.6' generator='fixture'>\n")
     for n, lon, lat in nodes:

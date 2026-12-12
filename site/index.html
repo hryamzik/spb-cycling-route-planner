@@ -4,6 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Saint-Petersburg cycling — веломаршруты по ПДД 2027</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="favicon.ico" sizes="48x48">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <meta name="theme-color" content="#fff4cc">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.css">
   <link rel="stylesheet" href="style.css">
 </head>
@@ -20,11 +24,25 @@
 
     <fieldset>
       <legend>Транспорт</legend>
-      <div class="seg">
-        <label><input type="radio" name="profile" value="bike" checked><span>🚲 Велосипед</span></label>
-        <label><input type="radio" name="profile" value="ebike"><span>⚡ Электровелосипед</span></label>
+      <div class="vehicles">
+        <label class="vehicle" title="Велосипед">
+          <input type="radio" name="profile" value="bike" checked>
+          <span class="card"><svg viewBox="0 0 48 32" aria-hidden="true"><circle cx="10" cy="22" r="7"/><circle cx="38" cy="22" r="7"/><path d="M10 22 22 22 18 11 10 22M18 11 33 11 22 22M33 11 38 22M15 9h6M31 7l2 4M30 7h4"/></svg><b>Велосипед</b><small>2 колеса</small></span>
+        </label>
+        <label class="vehicle" title="Электровелосипед">
+          <input type="radio" name="profile" value="ebike">
+          <span class="card"><svg viewBox="0 0 48 32" aria-hidden="true"><circle cx="10" cy="22" r="7"/><circle cx="38" cy="22" r="7"/><path d="M10 22 22 22 18 11 10 22M18 11 33 11 22 22M33 11 38 22M15 9h6M31 7l2 4M30 7h4"/><path class="bolt" d="M27 13l-3 5h3l-2 5 5-7h-3l2-3z"/></svg><b>Электровелосипед</b><small>до 250 Вт, СИМ</small></span>
+        </label>
+        <label class="vehicle restricted" title="Грузовой электровелосипед">
+          <input type="radio" name="profile" value="cargo">
+          <span class="card"><svg viewBox="0 0 48 32" aria-hidden="true"><circle cx="8" cy="23" r="6"/><circle cx="41" cy="26" r="4"/><path d="M8 23 17 23 14 12 8 23M14 12 22 12M17 23 41 26M22 12 23 6M20 6h6M11 10h6"/><rect x="24" y="14" width="16" height="9" rx="1.5"/><path class="bolt" d="M19 14l-2 4h2l-1 4 4-5h-2l1-3z"/></svg><b>Грузовой электровелосипед</b><small>2 колеса, &gt;35 кг</small><em class="badge">⚠ ограничения</em></span>
+        </label>
+        <label class="vehicle restricted" title="Грузовой трицикл">
+          <input type="radio" name="profile" value="trike">
+          <span class="card"><svg viewBox="0 0 48 32" aria-hidden="true"><circle cx="8" cy="23" r="6"/><circle cx="30" cy="27" r="3.5"/><circle cx="42" cy="27" r="3.5"/><path d="M8 23 17 23 14 12 8 23M14 12 22 12M17 23 26 23M22 12 23 6M20 6h6M11 10h6"/><rect x="25" y="12" width="20" height="11" rx="1.5"/></svg><b>Грузовой трицикл</b><small>3 колеса</small><em class="badge">⚠ ограничения</em></span>
+        </label>
       </div>
-      <p class="small" id="profileNote">Едет по велодорожкам, велополосам и правому краю проезжей части. По тротуарам — пешком.</p>
+      <p class="note" id="profileNote"></p>
     </fieldset>
 
     <fieldset>
@@ -43,7 +61,8 @@
       <label class="range">Велоинфраструктура вместо потока машин
         <input type="range" id="infraPref" min="1" max="3" step="0.1" value="1.5"><output id="infraPrefOut">×1.5</output>
       </label>
-      <label class="range">Спешиться и перейти, «цена» в секундах
+      <label><input type="checkbox" id="allowWalk"> Разрешить спешиваться и идти пешком</label>
+      <label class="range" id="dismountRow">Спешиться и перейти, «цена» в секундах
         <input type="range" id="dismount" min="0" max="300" step="5" value="25"><output id="dismountOut">25</output>
       </label>
     </fieldset>
@@ -84,6 +103,8 @@
         <li><b>п. 24.6¹</b>: проезжую часть пересекают по велопереезду, иначе — спешившись. Пешеходные дорожки и тротуары в маршруте проходятся пешком.</li>
         <li><b>Электровелосипед</b> с педальным ассистом до 0,25 кВт и 25 км/ч по новым ПДД — средство индивидуальной мобильности (п. 1.2). Ему можно ехать по тротуарам и пешеходным зонам, где нет велодорожки (п. 24.21), а по проезжей части — только где ограничение не выше 60 км/ч. Запрет левых поворотов (п. 24.8) действует так же. Мотор мощнее 0,25 кВт — это уже мопед, такой режим здесь не поддерживается.</li>
         <li><b>Велодорожки и велополосы</b> берутся из OSM с учетом стороны дороги: полоса справа работает только в своем направлении. Если вдоль дороги есть отдельная велодорожка (<code>cycleway=separate</code>), ехать по проезжей части маршрут почти не будет (п. 24.2). Ползунок усиливает предпочтение: чем загруженнее улица без велополосы, тем сильнее он ее штрафует.</li>
+        <li><b>Грузовые велосипеды.</b> С 2027 года «велосипед» — только двухколесный (п. 1.2). Двухколесный грузовой электровелосипед — СИМ, но тяжелее 35 кг, поэтому по тротуарам ему нельзя (п. 24.21). Трехколесный грузовой велосипед под определение велосипеда больше не подходит: с мотором 0,1–0,25 кВт он, вероятно, СИМ (так он здесь и считается), без мотора — не попадает ни в одну категорию, а п. 1.7 запрещает на дорогах средства, для которых Правила не установили требований. Поэтому они помечены «⚠ ограничения».</li>
+        <li>Без спешивания маршрут едет целиком: левые повороты заменяются объездом квартала. Если без пешего участка не доехать, маршрут не строится.</li>
         <li>Односторонние улицы, тротуары, брусчатка и загруженные проспекты учитываются по данным OpenStreetMap.</li>
         <li>Велосипедных зон (знак 5.39) в OSM почти нет — их можно добавить в <code>data/bike_zones.geojson</code>.</li>
       </ul>

@@ -32,8 +32,8 @@ it compares the bearing you arrive on with the bearing you leave on:
 | right / straight | allowed | allowed |
 | left (< −40°) or U-turn (> 150°) | **forbidden** (except bike zones) | forbidden only off roads with trams or 2+ lanes your way |
 
-To get "left", the router either goes round the block with right turns, or dismounts
-and walks across (orange dashed line). Both are legal, and it picks whichever is faster.
+To get "left", the router goes round the block with right turns. If you allow dismounting,
+it can also walk across (orange dashed line) and picks whichever is faster.
 The slider sets how much a dismount "costs".
 
 **Two vehicles.**
@@ -47,6 +47,22 @@ The slider sets how much a dismount "costs".
 | Cruising speed used | 13–17 km/h | 20–22 km/h, 10–12 on pavements |
 
 An e-bike with a motor over 0.25 kW is legally a moped. That isn't supported.
+
+Two cargo types are marked **⚠ restricted** in the UI:
+
+- **Cargo e-bike (2 wheels):** an СИМ, but over 35 kg, so **no pavements** (24.21). Pavements
+  are also off-limits for commercial delivery at any weight. Routed like an e-bike without
+  pavements, about 20 % slower.
+- **Cargo trike (3 wheels):** from 2027 a "велосипед" has exactly two wheels (п. 1.2), so a
+  trike no longer is one. With a 0.1–0.25 kW motor it is plausibly an СИМ, and that's how it
+  is routed: no pavements, about 40 % slower than an e-bike. Without a motor it fits no
+  category, and п. 1.7 bans vehicles the rules set no requirements for. The UI says so.
+
+**No dismounting by default.** Unless you tick "Разрешить спешиваться", the route must be ridden end to end:
+every left turn becomes a loop of right turns. If the destination can only be reached on foot
+(a footway, or a spot that needs a left turn), you get a message instead of a route. Even with
+walking on, pushing the bike costs 1.6× its time, so a zero "dismount cost" doesn't turn
+riding a busy avenue into walking it.
 
 **Bike lanes and paths.** Bike infrastructure is read per direction. `cycleway:right=lane`
 counts only for the forward direction, `cycleway:left` only for backward, and contraflow
@@ -96,7 +112,8 @@ north-west Russia extract, clipped with `osmium`.
 
 ## Known limits / ideas
 
-- Points snap to the nearest junction, not the nearest point on a street.
+- Start and finish snap to the nearest point on a street the chosen vehicle can ride (within ~120 m), so routes begin and end mid-street. A pavement wins only if no rideable street is nearby. In St Petersburg pavements are mapped as separate footways, so snapping to the nearest node used to land on them and force a walk.
+- When the route includes walking, the app checks whether it can be avoided at all. If not, it labels it "иначе не доехать": no ride-only way in exists (a footway link, a one-way street, or a destination that needs a left turn).
 - Turn detection uses geometry only (plus "same street name round a bend = not a turn"). Complex junctions, slip roads and dual carriageways can be misclassified.
 - Whether a separate cycle path counts as a "road" for 24.8 is open to interpretation. There's a checkbox to treat them as exempt.
 - For СИМ, "only where there's no bike path" (24.21) is approximated with costs: pavements are slower and more "stressful" than bike paths, but they aren't forbidden next to a bike path.

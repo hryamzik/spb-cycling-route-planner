@@ -118,11 +118,26 @@ $('showInfra').addEventListener('change', () => {
   if ($('showInfra').checked && !infraData && ready) worker.postMessage({ type: 'infra' });
 });
 const PROFILE_NOTES = {
-  bike: 'Едет по велодорожкам, велополосам и правому краю проезжей части. По тротуарам — пешком.',
-  ebike: 'По ПДД 2027 — средство индивидуальной мобильности: можно по тротуарам там, где нет велодорожки, но не по проезжей части с ограничением выше 60 км/ч.',
+  bike: { text: 'Едет по велодорожкам, велополосам и правому краю проезжей части. По тротуарам — только пешком.' },
+  ebike: { text: 'Педальный ассист до 0,25 кВт и 25 км/ч — по ПДД 2027 это средство индивидуальной мобильности: можно по тротуарам, где нет велодорожки, но не по проезжей части с ограничением выше 60 км/ч.' },
+  cargo: { warn: true, text: 'СИМ тяжелее 35 кг: ехать по тротуарам нельзя (п. 24.21), по проезжей части — только где ограничение не выше 60 км/ч. При коммерческой доставке тротуары запрещены при любой массе. Скорость ниже, чем у обычного электровелосипеда.' },
+  trike: { warn: true, text: 'С 1 марта 2027 «велосипед» — только двухколесный (п. 1.2). Маршрут строится как для тяжелого СИМ с мотором до 0,25 кВт: без тротуаров и медленнее обычного электровелосипеда. Трицикл без мотора не подходит ни под одну категорию ПДД, а п. 1.7 запрещает на дорогах средства без установленных требований — уточните, прежде чем ехать.' },
 };
-for (const el of document.querySelectorAll('input[name=profile]'))
-  el.addEventListener('change', () => { $('profileNote').textContent = PROFILE_NOTES[el.value]; });
+function updateProfileNote() {
+  const v = document.querySelector('input[name=profile]:checked').value;
+  const n = PROFILE_NOTES[v];
+  $('profileNote').textContent = (n.warn ? '⚠ ' : '') + n.text;
+  $('profileNote').classList.toggle('warn', !!n.warn);
+}
+for (const el of document.querySelectorAll('input[name=profile]')) el.addEventListener('change', updateProfileNote);
+updateProfileNote();
+function updateWalk() {
+  const on = $('allowWalk').checked;
+  $('dismount').disabled = !on;
+  $('dismountRow').classList.toggle('disabled', !on);
+}
+$('allowWalk').addEventListener('change', updateWalk);
+updateWalk();
 
 function options() {
   const rules = document.querySelector('input[name=rules]:checked').value;
@@ -131,6 +146,7 @@ function options() {
     rules,
     profile: document.querySelector('input[name=profile]:checked').value,
     infraPreference: Number($('infraPref').value),
+    allowWalk: $('allowWalk').checked,
     avoidMovableBridges: $('bridges').checked,
     pathsExempt: $('paths').checked,
     dismountPenalty: Math.round(d * 0.6),
@@ -150,7 +166,7 @@ function request() {
 // ---------------------------------------------------------------- output
 
 const RULE_NAMES = { y2027: 'ПДД 2027 — без левых', legacy: 'Действующие ПДД', none: 'Без ограничений' };
-const PROFILE_NAMES = { bike: 'велосипед', ebike: 'электровелосипед' };
+const PROFILE_NAMES = { bike: 'велосипед', ebike: 'электровелосипед', cargo: 'грузовой электровелосипед', trike: 'грузовой трицикл' };
 const km = (m) => (m >= 1000 ? `${(m / 1000).toFixed(1)} км` : `${Math.round(m)} м`);
 const min = (s) => `${Math.max(1, Math.round(s / 60))} мин`;
 
@@ -168,14 +184,23 @@ function summary(st) {
     if (st.pavementM > 0) infra += `, по тротуарам ${pct(st.pavementM)}%`;
     parts.push(infra);
   }
-  if (st.walkM > 0) parts.push(`пешком ${km(st.walkM)}, спешиться ${st.dismounts}×`);
+  if (st.walkM > 0) {
+    parts.push(`пешком ${km(st.walkM)}, спешиться ${Math.max(1, st.dismounts)}×` +
+      (st.walkForced ? ' — <span title="Без пешего участка сюда не доехать: тротуар, односторонняя улица или запрет левого поворота">иначе не доехать</span>' : ''));
+  }
   parts.push(`поворотов: направо ${st.rights}, налево ${st.lefts}`);
   return parts.join('<br>');
 }
 
 function draw(m) {
   const { main, compare } = m;
-  if (main.error) { status(main.error); clearRoute(); return; }
+  if (main.error) {
+    clearRoute();
+    status(main.error === 'Маршрут не найден' && !options().allowWalk
+      ? 'Без спешивания сюда не доехать: мешает пеший участок или запрет левых поворотов. Разрешите спешиваться или сдвиньте точку.'
+      : main.error);
+    return;
+  }
   status('');
   map.getSource('route')?.setData(main.geojson);
   map.getSource('cmp')?.setData(compare && !compare.error ? compare.geojson : empty);

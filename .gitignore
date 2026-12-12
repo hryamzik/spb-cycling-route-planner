@@ -5,3 +5,4 @@ node_modules/
 .spb-bike-repo.tgz
 .venv/
 data/osm/
+_to_delete/

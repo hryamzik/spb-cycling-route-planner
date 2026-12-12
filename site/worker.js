@@ -22,16 +22,24 @@ async function load(url) {
 }
 
 function run(from, to, options) {
-  graph.setProfile(options.profile || 'bike'); // snapping prefers places this vehicle can ride from
-  const s = graph.nearest(from[0], from[1]);
-  const t = graph.nearest(to[0], to[1]);
-  if (s < 0 || t < 0) return { error: 'Точка слишком далеко от дорог' };
+  graph.setProfile(options.profile || 'bike');
+  const snapOpts = { allowWalk: options.allowWalk !== false };
+  const s = graph.snap(from[0], from[1], snapOpts);
+  const t = graph.snap(to[0], to[1], snapOpts);
+  if (!s || !t) return { error: 'Точка слишком далеко от улиц, по которым можно проехать' };
   const t0 = performance.now();
   const res = graph.route(s, t, options);
   const ms = performance.now() - t0;
   if (!res) return { error: 'Маршрут не найден' };
+  // is the walking part unavoidable? (no route at all without dismounting)
+  let walkForced = false;
+  if (res.stats.walkM > 0) walkForced = !graph.route(s, t, { ...options, allowWalk: false });
   const pts = res.stats.points.map((p) => ({ type: p.type, coord: [graph.lon[p.node], graph.lat[p.node]] }));
-  return { geojson: graph.toGeoJSON(res, { rules: options.rules }), stats: { ...res.stats, points: pts, ms } };
+  return {
+    geojson: graph.toGeoJSON(res, { rules: options.rules }),
+    stats: { ...res.stats, points: pts, ms, walkForced },
+    snapped: [[s.lon, s.lat], [t.lon, t.lat]],
+  };
 }
 
 onmessage = async (ev) => {

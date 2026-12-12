@@ -11,9 +11,23 @@ export const F = {
   INFRA_FWD: 128, INFRA_BWD: 256, EBIKE_FWD: 512, EBIKE_BWD: 1024, SIDEPATH: 2048, PAVEMENT: 4096,
 };
 
-// bike: ordinary bicycle. ebike: pedal-assist up to 0.25 kW / 25 km/h, which
-// the 2027 rules class as a personal mobility device (СИМ), see build_graph.py.
-export const PROFILES = { bike: 'bike', ebike: 'ebike' };
+// Vehicle profiles. The graph stores permissions and times for two base
+// classes (bicycle, СИМ); cargo profiles are derived from the СИМ class.
+//   bike  - two-wheeled pedal bicycle (п. 1.2 "велосипед", 2027 wording)
+//   ebike - pedal-assist up to 0.25 kW / 25 km/h: a СИМ under the 2027 rules,
+//           may ride pavements where there is no bike path (24.21)
+//   cargo - two-wheeled cargo e-bike: a СИМ, but over 35 kg, so no pavements
+//           (24.21 exception), slower
+//   trike - three-wheeled cargo bike: no longer a "велосипед" from 2027 (two
+//           wheels only). Routed as a heavy СИМ assuming e-assist; legally
+//           grey, see the UI note (п. 1.7)
+export const PROFILES = { bike: 'bike', ebike: 'ebike', cargo: 'cargo', trike: 'trike' };
+export const PROFILE_SPEC = {
+  bike: { base: 'bike', pavements: false, timeFactor: 1, restricted: false },
+  ebike: { base: 'ebike', pavements: true, timeFactor: 1, restricted: false },
+  cargo: { base: 'ebike', pavements: false, timeFactor: 1.2, restricted: true },
+  trike: { base: 'ebike', pavements: false, timeFactor: 1.4, restricted: true },
+};
 
 export const RULES = {
   // ПДД п. 24.8 in force from 1 March 2027 (Government decree No. 1622 of 28.11.2026):
@@ -34,6 +48,8 @@ export const DEFAULTS = {
   pathsExempt: false,   // treat separate cycle paths as not being "roads"
   leftAngle: 40,        // degrees; a turn sharper than this to the left is a left turn
   uturnAngle: 150,      // degrees
+  allowWalk: false,     // true: may dismount and push the bike (left turns, footways)
+  walkFactor: 1.6,      // pushing a bike is less pleasant than riding: weight on walking time
   dismountPenalty: 150, // deciseconds
   remountPenalty: 100,
   turnPenalty: { straight: 10, right: 30, left: 80 },
@@ -79,10 +95,10 @@ export class Graph {
       this.out[fill[this.b[i]]++] = 2 * i + 1;
     }
     // number of rideable edges at each node, per profile: a junction has three or more
-    const degOf = (mask) => {
+    const degOf = (mask, noPavement = false) => {
       const d = new Uint8Array(this.N);
       for (let i = 0; i < this.M; i++) {
-        if (!(this.fl[i] & mask)) continue;
+        if (!(this.fl[i] & mask) || (noPavement && (this.fl[i] & F.PAVEMENT))) continue;
         if (d[this.a[i]] < 255) d[this.a[i]]++;
         if (this.a[i] !== this.b[i] && d[this.b[i]] < 255) d[this.b[i]]++;
       }
@@ -90,6 +106,7 @@ export class Graph {
     };
     this.degBike = degOf(F.RIDE_FWD | F.RIDE_BWD);
     this.degEbike = degOf(F.EBIKE_FWD | F.EBIKE_BWD);
+    this.degCargo = degOf(F.EBIKE_FWD | F.EBIKE_BWD, true);
     this.setProfile(PROFILES.bike);
     this._costKey = null;
     this._buildIndex();
@@ -98,21 +115,28 @@ export class Graph {
   tail(de) { return de & 1 ? this.b[de >> 1] : this.a[de >> 1]; }
   head(de) { return de & 1 ? this.a[de >> 1] : this.b[de >> 1]; }
   setProfile(p) {
-    this.profile = p;
-    this.rideDeg = p === PROFILES.ebike ? this.degEbike : this.degBike;
-    this._fwd = p === PROFILES.ebike ? F.EBIKE_FWD : F.RIDE_FWD;
-    this._bwd = p === PROFILES.ebike ? F.EBIKE_BWD : F.RIDE_BWD;
+    const spec = PROFILE_SPEC[p] || PROFILE_SPEC.bike;
+    this.profile = PROFILE_SPEC[p] ? p : PROFILES.bike;
+    this.spec = spec;
+    const sim = spec.base === 'ebike';
+    this.rideDeg = !sim ? this.degBike : spec.pavements ? this.degEbike : this.degCargo;
+    this._fwd = sim ? F.EBIKE_FWD : F.RIDE_FWD;
+    this._bwd = sim ? F.EBIKE_BWD : F.RIDE_BWD;
+    this._noPave = sim && !spec.pavements;
   }
-  canRide(de) { return (this.fl[de >> 1] & (de & 1 ? this._bwd : this._fwd)) !== 0; }
+  canRide(de) {
+    const f = this.fl[de >> 1];
+    return (f & (de & 1 ? this._bwd : this._fwd)) !== 0 && !(this._noPave && (f & F.PAVEMENT));
+  }
   hasInfra(de) { return (this.fl[de >> 1] & (de & 1 ? F.INFRA_BWD : F.INFRA_FWD)) !== 0; }
-  rideTime(e) { return this.profile === PROFILES.ebike ? this.te[e] : this.tb[e]; }
+  rideTime(e) { return this.spec.base === 'ebike' ? this.te[e] * this.spec.timeFactor : this.tb[e]; }
 
   /** Riding cost (deciseconds, weighted) of every directed edge, or -1 if not rideable. */
   _rideCosts(o) {
     const key = `${this.profile}|${o.infraPreference}`;
     if (this._costKey === key) return this._cost;
     const D = 2 * this.M, cost = this._cost && this._cost.length === D ? this._cost : new Float32Array(D);
-    const eb = this.profile === PROFILES.ebike;
+    const eb = this.spec.base === 'ebike';
     for (let de = 0; de < D; de++) {
       if (!this.canRide(de)) { cost[de] = -1; continue; }
       const e = de >> 1, infra = this.hasInfra(de);
@@ -140,14 +164,68 @@ export class Graph {
     return ((this.startBearing(dout) - this.endBearing(din) + 540) % 360) - 180;
   }
 
-  /** Coordinates [[lon,lat],...] of a directed edge. */
-  coords(de) {
+  /** Coordinates [[lon,lat],...] of a directed edge, optionally only the part from f0 to f1. */
+  coords(de, f0 = 0, f1 = 1) {
     const e = de >> 1, g = this.geo[e];
     const pts = [[this.lon[this.a[e]], this.lat[this.a[e]]]];
     let x = Math.round(this.lon[this.a[e]] * 1e6), y = Math.round(this.lat[this.a[e]] * 1e6);
     for (let i = 0; i < g.length; i += 2) { x += g[i]; y += g[i + 1]; pts.push([x / 1e6, y / 1e6]); }
     pts.push([this.lon[this.b[e]], this.lat[this.b[e]]]);
-    return de & 1 ? pts.reverse() : pts;
+    if (de & 1) pts.reverse();
+    if (f0 <= 0 && f1 >= 1) return pts;
+    return cutLine(pts, f0, f1);
+  }
+
+  /**
+   * Nearest point on a street, as { e, t, lon, lat, dist }: edge e, fraction t from a to b.
+   * Prefers streets the current profile can ride; falls back to footways only when nothing
+   * rideable is near (or when only walking is possible there).
+   */
+  snap(lon, lat, { allowWalk = true, radius = 400 } = {}) {
+    if (!this._eidx) this._buildEdgeIndex();
+    const { cellX, cellY, map } = this._eidx;
+    const cx = Math.floor(lon / cellX), cy = Math.floor(lat / cellY);
+    const kx = Math.cos((lat * Math.PI) / 180) * 111320, ky = 110540;
+    const rings = Math.ceil(radius / 150);
+    let ride = null, walk = null;
+    const seen = new Set();
+    for (let dx = -rings; dx <= rings; dx++) for (let dy = -rings; dy <= rings; dy++) {
+      const list = map.get((cx + dx) * 1000003 + (cy + dy));
+      if (!list) continue;
+      for (const e of list) {
+        if (seen.has(e)) continue;
+        seen.add(e);
+        const rideable = this.canRide(2 * e) || this.canRide(2 * e + 1);
+        const walkable = allowWalk && this.canWalk(2 * e);
+        if (!rideable && !walkable) continue;
+        const p = projectOnto(this.coords(2 * e), lon, lat, kx, ky);
+        if (p.dist > radius) continue;
+        const cand = { e, t: p.t, lon: p.lon, lat: p.lat, dist: p.dist };
+        if (rideable && (!ride || p.dist < ride.dist)) ride = cand;
+        if (walkable && (!walk || p.dist < walk.dist)) walk = cand;
+      }
+    }
+    // a rideable street within reasonable distance always wins over a pavement
+    if (ride && (!walk || ride.dist <= 120 || ride.dist <= walk.dist + 60)) return ride;
+    return walk || ride;
+  }
+
+  _buildEdgeIndex() {
+    const cellX = 0.0025, cellY = 0.00125; // ~140 m at St Petersburg's latitude
+    const map = new Map();
+    for (let e = 0; e < this.M; e++) {
+      const c = this.coords(2 * e);
+      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+      for (const [x, y] of c) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+      for (let gx = Math.floor(x0 / cellX); gx <= Math.floor(x1 / cellX); gx++)
+        for (let gy = Math.floor(y0 / cellY); gy <= Math.floor(y1 / cellY); gy++) {
+          const k = gx * 1000003 + gy;
+          let arr = map.get(k);
+          if (!arr) map.set(k, (arr = []));
+          arr.push(e);
+        }
+    }
+    this._eidx = { cellX, cellY, map };
   }
 
   _buildIndex() {
@@ -223,66 +301,128 @@ export class Graph {
   }
 
   /**
-   * Find the cheapest route from node src to node dst.
-   * Returns { legs: [{de, mode}], stats } or null.
+   * Find the cheapest route.
+   * src/dst are either node indices or snapped points from snap() ({ e, t, ... }):
+   * with snapped points the route starts and ends part-way along a street.
+   * Returns { legs: [{ de, mode, f0, f1 }], stats } or null.
+   * f0/f1 are the fractions of the directed edge that the leg covers.
    */
   route(src, dst, options = {}) {
     const o = { ...DEFAULTS, ...options, turnPenalty: { ...DEFAULTS.turnPenalty, ...(options.turnPenalty || {}) } };
-    if (src < 0 || dst < 0) return null;
+    const srcSnap = typeof src === 'object' && src !== null ? src : null;
+    const dstSnap = typeof dst === 'object' && dst !== null ? dst : null;
+    if ((!srcSnap && !(src >= 0)) || (!dstSnap && !(dst >= 0))) return null;
     this.setProfile(o.profile);
-    if (src === dst) return { legs: [], stats: emptyStats() };
+    if (!srcSnap && !dstSnap && src === dst) return { legs: [], stats: emptyStats() };
     const rideCost = this._rideCosts(o);
-    // A* bound: fastest possible riding speed for the profile, cost-weighted
-    const vmax = o.profile === PROFILES.ebike ? 22 / 3.6 / 0.95 : 17 / 3.6 / 0.95;
+    const vmax = this.spec.base === 'ebike' ? 22 / 3.6 / 0.95 : 17 / 3.6 / 0.95;
+    const walkOk = (de) => o.allowWalk && this.canWalk(de);
+    const blocked = (de) => o.avoidMovableBridges && (this.fl[de >> 1] & F.MOVABLE);
+    const walkCost = (de) => this.wt[de >> 1] * o.walkFactor;
+
     const S = 4 * this.M;
     const g = new Float64Array(S).fill(Infinity);
     const prev = new Int32Array(S).fill(-1);
     const done = new Uint8Array(S);
     const heap = new Heap();
-    const tl = this.lon[dst], ta = this.lat[dst];
+    const tl = dstSnap ? dstSnap.lon : this.lon[dst], ta = dstSnap ? dstSnap.lat : this.lat[dst];
     const h = (node) => (haversine(this.lon[node], this.lat[node], tl, ta) / vmax) * 10; // ds
-    const blocked = (de) => o.avoidMovableBridges && (this.fl[de >> 1] & F.MOVABLE);
-
     const push = (s, cost, from) => {
       if (cost < g[s]) { g[s] = cost; prev[s] = from; heap.push(cost + h(this.head(s >> 1)), s); }
     };
-    for (let k = this.outStart[src]; k < this.outStart[src + 1]; k++) {
-      const de = this.out[k];
-      if (blocked(de)) continue;
-      if (rideCost[de] >= 0) push(de * 2 + RIDE, rideCost[de], -1);
-      if (this.canWalk(de)) push(de * 2 + WALK, this.wt[de >> 1], -1);
+
+    // where along a directed edge a snapped point lies (0 = tail, 1 = head)
+    const posOn = (snap, de) => (de & 1 ? 1 - snap.t : snap.t);
+
+    // best way found so far to finish part-way along the target edge
+    let best = Infinity, bestFrom = -1, bestDe = -1, bestMode = 0;
+    const offer = (cost, from, de, mode) => {
+      if (cost < best) { best = cost; bestFrom = from; bestDe = de; bestMode = mode; }
+    };
+
+    // ---- start states
+    if (srcSnap) {
+      for (const de of [2 * srcSnap.e, 2 * srcSnap.e + 1]) {
+        if (blocked(de)) continue;
+        const rest = 1 - posOn(srcSnap, de);
+        if (rideCost[de] >= 0) push(de * 2 + RIDE, rideCost[de] * rest, -1);
+        if (walkOk(de)) push(de * 2 + WALK, walkCost(de) * rest + o.remountPenalty, -1);
+        // start and finish on the same street, finish ahead of us
+        if (dstSnap && dstSnap.e === srcSnap.e) {
+          const span = posOn(dstSnap, de) - posOn(srcSnap, de);
+          if (span >= 0) {
+            if (rideCost[de] >= 0) offer(rideCost[de] * span, -2, de, RIDE);
+            else if (walkOk(de)) offer(walkCost(de) * span, -2, de, WALK);
+          }
+        }
+      }
+    } else {
+      for (let k = this.outStart[src]; k < this.outStart[src + 1]; k++) {
+        const de = this.out[k];
+        if (blocked(de)) continue;
+        if (rideCost[de] >= 0) push(de * 2 + RIDE, rideCost[de], -1);
+        if (walkOk(de)) push(de * 2 + WALK, walkCost(de) + o.remountPenalty, -1);
+        if (dstSnap && (de >> 1) === dstSnap.e) {
+          const f = posOn(dstSnap, de);
+          if (rideCost[de] >= 0) offer(rideCost[de] * f, -1, de, RIDE);
+          else if (walkOk(de)) offer(walkCost(de) * f + o.remountPenalty, -1, de, WALK);
+        }
+      }
     }
 
+    // ---- search
     let found = -1, popped = 0;
     while (heap.size) {
+      if (heap.minKey() >= best) break; // nothing left can beat the finish we have
       const s = heap.pop();
       if (done[s]) continue;
       done[s] = 1; popped++;
       const din = s >> 1, m = s & 1, v = this.head(din);
-      if (v === dst) { found = s; break; }
+      if (!dstSnap && v === dst) { found = s; break; }
       const base = g[s];
       for (let k = this.outStart[v]; k < this.outStart[v + 1]; k++) {
         const dout = this.out[k];
         if (dout === (din ^ 1) || blocked(dout)) continue;
-        const e = dout >> 1;
+        const onTarget = dstSnap && (dout >> 1) === dstSnap.e;
+        const frac = onTarget ? posOn(dstSnap, dout) : 1;
         const rc = rideCost[dout];
         if (rc >= 0) {
-          let c;
-          if (m === RIDE) { const t = this.turnCost(din, dout, v, o); if (t >= 0) c = base + t + rc; }
-          else c = base + o.remountPenalty + rc;
-          if (c !== undefined) push(dout * 2 + RIDE, c, s);
+          let extra = -1;
+          if (m === RIDE) extra = this.turnCost(din, dout, v, o);
+          else extra = o.remountPenalty;
+          if (extra >= 0) {
+            push(dout * 2 + RIDE, base + extra + rc, s);
+            if (onTarget) offer(base + extra + rc * frac, s, dout, RIDE);
+          }
         }
-        if (this.canWalk(dout)) {
-          push(dout * 2 + WALK, base + this.wt[e] + (m === RIDE ? o.dismountPenalty : 0), s);
+        if (walkOk(dout)) {
+          const c0 = base + (m === RIDE ? o.dismountPenalty : 0);
+          push(dout * 2 + WALK, c0 + walkCost(dout), s);
+          if (onTarget) offer(c0 + walkCost(dout) * frac, s, dout, WALK);
         }
       }
     }
-    if (found < 0) return null;
 
-    const states = [];
-    for (let s = found; s >= 0; s = prev[s]) states.push(s);
-    states.reverse();
-    const legs = states.map((s) => ({ de: s >> 1, mode: s & 1 }));
+    // ---- reconstruct
+    let legs;
+    if (dstSnap) {
+      if (best === Infinity) return null;
+      const states = [];
+      if (bestFrom >= 0) for (let s = bestFrom; s >= 0; s = prev[s]) states.push(s);
+      states.reverse();
+      legs = states.map((s) => ({ de: s >> 1, mode: s & 1, f0: 0, f1: 1 }));
+      const last = { de: bestDe, mode: bestMode, f0: 0, f1: posOn(dstSnap, bestDe) };
+      if (bestFrom === -2) last.f0 = posOn(srcSnap, bestDe); // same street
+      legs.push(last);
+    } else {
+      if (found < 0) return null;
+      const states = [];
+      for (let s = found; s >= 0; s = prev[s]) states.push(s);
+      states.reverse();
+      legs = states.map((s) => ({ de: s >> 1, mode: s & 1, f0: 0, f1: 1 }));
+    }
+    if (srcSnap && legs.length && legs[0].de >> 1 === srcSnap.e) legs[0].f0 = posOn(srcSnap, legs[0].de);
+    legs = legs.filter((l) => l.f1 - l.f0 > 1e-9 || legs.length === 1);
     return { legs, stats: this._stats(legs, o, popped) };
   }
 
@@ -291,12 +431,13 @@ export class Graph {
     st.explored = popped;
     for (let i = 0; i < legs.length; i++) {
       const { de, mode } = legs[i], e = de >> 1;
+      const k = (legs[i].f1 ?? 1) - (legs[i].f0 ?? 0);
       if (mode === RIDE) {
-        st.rideM += this.len[e]; st.timeS += this.rideTime(e) / 10;
-        if (this.hasInfra(de)) st.infraM += this.len[e];
-        else if (this.fl[e] & F.PAVEMENT) st.pavementM += this.len[e];
+        st.rideM += this.len[e] * k; st.timeS += (this.rideTime(e) / 10) * k;
+        if (this.hasInfra(de)) st.infraM += this.len[e] * k;
+        else if (this.fl[e] & F.PAVEMENT) st.pavementM += this.len[e] * k;
       }
-      else { st.walkM += this.len[e]; st.timeS += this.wt[e] / 10; }
+      else { st.walkM += this.len[e] * k; st.timeS += (this.wt[e] / 10) * k; }
       if (i > 0) {
         const p = legs[i - 1], v = this.tail(de);
         if (p.mode === RIDE && mode === WALK) { st.dismounts++; st.timeS += o.dismountPenalty / 10; st.points.push({ node: v, type: 'dismount' }); }
@@ -328,8 +469,8 @@ export class Graph {
   toGeoJSON(result, props = {}) {
     const features = [];
     let cur = null, curMode = -1;
-    for (const { de, mode } of result.legs) {
-      const c = this.coords(de);
+    for (const { de, mode, f0 = 0, f1 = 1 } of result.legs) {
+      const c = this.coords(de, f0, f1);
       if (mode !== curMode) {
         cur = { type: 'Feature', properties: { ...props, mode: mode === RIDE ? 'ride' : 'walk' }, geometry: { type: 'LineString', coordinates: c } };
         features.push(cur);
@@ -340,6 +481,64 @@ export class Graph {
     }
     return { type: 'FeatureCollection', features };
   }
+
+}
+
+/** Nearest point on a polyline: { t (fraction of length), lon, lat, dist (m) }. */
+function projectOnto(pts, lon, lat, kx, ky) {
+  let total = 0;
+  const segLen = [];
+  for (let i = 1; i < pts.length; i++) {
+    const l = Math.hypot((pts[i][0] - pts[i - 1][0]) * kx, (pts[i][1] - pts[i - 1][1]) * ky);
+    segLen.push(l); total += l;
+  }
+  let best = { dist: Infinity, t: 0, lon: pts[0][0], lat: pts[0][1] };
+  let acc = 0;
+  for (let i = 1; i < pts.length; i++) {
+    const ax = (pts[i - 1][0] - lon) * kx, ay = (pts[i - 1][1] - lat) * ky;
+    const bx = (pts[i][0] - lon) * kx, by = (pts[i][1] - lat) * ky;
+    const dx = bx - ax, dy = by - ay, L2 = dx * dx + dy * dy;
+    let u = L2 > 0 ? -(ax * dx + ay * dy) / L2 : 0;
+    u = Math.max(0, Math.min(1, u));
+    const px = ax + u * dx, py = ay + u * dy, d = Math.hypot(px, py);
+    if (d < best.dist) {
+      best = {
+        dist: d,
+        t: total > 0 ? (acc + u * segLen[i - 1]) / total : 0,
+        lon: pts[i - 1][0] + u * (pts[i][0] - pts[i - 1][0]),
+        lat: pts[i - 1][1] + u * (pts[i][1] - pts[i - 1][1]),
+      };
+    }
+    acc += segLen[i - 1];
+  }
+  return best;
+}
+
+/** Part of a polyline between length fractions f0 and f1. */
+function cutLine(pts, f0, f1) {
+  const kx = Math.cos((pts[0][1] * Math.PI) / 180);
+  const seg = [];
+  let total = 0;
+  for (let i = 1; i < pts.length; i++) {
+    const l = Math.hypot((pts[i][0] - pts[i - 1][0]) * kx, pts[i][1] - pts[i - 1][1]);
+    seg.push(l); total += l;
+  }
+  const at = (f) => {
+    let target = f * total, acc = 0;
+    for (let i = 1; i < pts.length; i++) {
+      if (acc + seg[i - 1] >= target || i === pts.length - 1) {
+        const u = seg[i - 1] > 0 ? Math.min(1, Math.max(0, (target - acc) / seg[i - 1])) : 0;
+        return { i, p: [pts[i - 1][0] + u * (pts[i][0] - pts[i - 1][0]), pts[i - 1][1] + u * (pts[i][1] - pts[i - 1][1])] };
+      }
+      acc += seg[i - 1];
+    }
+    return { i: pts.length - 1, p: pts[pts.length - 1] };
+  };
+  const a = at(Math.max(0, f0)), b = at(Math.min(1, f1));
+  const out = [a.p];
+  for (let i = a.i; i < b.i; i++) out.push(pts[i]);
+  out.push(b.p);
+  return out;
 }
 
 function emptyStats() {
@@ -356,6 +555,7 @@ export function haversine(lon1, lat1, lon2, lat2) {
 class Heap {
   constructor() { this.k = []; this.v = []; }
   get size() { return this.k.length; }
+  minKey() { return this.k[0]; }
   push(key, val) {
     const k = this.k, v = this.v;
     let i = k.length; k.push(key); v.push(val);
