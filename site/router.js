@@ -11,6 +11,7 @@ export const F = {
   INFRA_FWD: 128, INFRA_BWD: 256, EBIKE_FWD: 512, EBIKE_BWD: 1024, SIDEPATH: 2048, PAVEMENT: 4096,
   LINK: 8192, // short footway piece joining a bike path, ridden slowly
   CROSSING: 16384, // pedestrian crossing of a carriageway
+  NO_ELECTRIC: 32768, // zone where electric vehicles are banned (e.g. Елагин остров park)
 };
 
 // Vehicle profiles. The graph stores permissions and times for two base
@@ -167,7 +168,11 @@ export class Graph {
     this._cost = cost; this._costKey = key;
     return cost;
   }
-  canWalk(de) { return (this.fl[de >> 1] & F.WALK) !== 0; }
+  canWalk(de) {
+    const f = this.fl[de >> 1];
+    // an electric vehicle may not be taken into a no-electric zone at all, not even pushed
+    return (f & F.WALK) !== 0 && !(this.spec && this.spec.base === 'ebike' && (f & F.NO_ELECTRIC));
+  }
   startBearing(de) { const e = de >> 1; return de & 1 ? (this.be[e] + 180) % 360 : this.bs[e]; }
   endBearing(de) { const e = de >> 1; return de & 1 ? (this.bs[e] + 180) % 360 : this.be[e]; }
   lanesInDir(de) { const e = de >> 1; return de & 1 ? this.lb[e] : this.lf[e]; }

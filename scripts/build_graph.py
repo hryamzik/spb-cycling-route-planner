@@ -77,6 +77,7 @@ SIDEPATH_STRESS = 2.5   # carriageway next to a separately mapped cycle track
 F_RIDE_FWD, F_RIDE_BWD, F_WALK, F_ROAD, F_TRAM, F_MOVABLE, F_STEPS = 1, 2, 4, 8, 16, 32, 64
 F_INFRA_FWD, F_INFRA_BWD, F_EBIKE_FWD, F_EBIKE_BWD, F_SIDEPATH, F_PAVEMENT, F_LINK, F_CROSSING = (
     128, 256, 512, 1024, 2048, 4096, 8192, 16384)
+F_NO_ELECTRIC = 32768   # inside a zone where electric vehicles are banned (park rules)
 # Short footway pieces that join a bike path to the network are ridden (see build()).
 LINK_MAX_M = 60.0   # measured along footways from the bike path
 LINK_KMH = 10.0
@@ -410,6 +411,47 @@ def near_tram(pts, grid, cell):
 
 # ---------------------------------------------------------------- building
 
+def load_restrictions(path):
+    """Zones with local rules OSM doesn't carry (park bans, speed limits):
+    GeoJSON polygons with properties no_electric (bool) and bike_max_kmh (number)."""
+    if not path:
+        return []
+    try:
+        with open(path, encoding="utf-8") as f:
+            gj = json.load(f)
+    except FileNotFoundError:
+        return []
+    zones = []
+    for feat in gj.get("features", []):
+        g, p = feat.get("geometry") or {}, feat.get("properties") or {}
+        polys = [g["coordinates"]] if g.get("type") == "Polygon" else g.get("coordinates", []) if g.get("type") == "MultiPolygon" else []
+        for rings in polys:
+            xs = [x for x, _ in rings[0]]; ys = [y for _, y in rings[0]]
+            zones.append({"rings": rings, "bbox": (min(xs), min(ys), max(xs), max(ys)),
+                          "no_electric": bool(p.get("no_electric")), "bike_max_kmh": p.get("bike_max_kmh"),
+                          "name": p.get("name", "")})
+    return zones
+
+
+def apply_restrictions(E, node_lon, node_lat, zones):
+    """Mark edges whose midpoint lies in a restricted zone."""
+    hits = 0
+    for i in range(len(E["a"])):
+        x = (node_lon[E["a"][i]] + node_lon[E["b"][i]]) / 2
+        y = (node_lat[E["a"][i]] + node_lat[E["b"][i]]) / 2
+        for z in zones:
+            x0, y0, x1, y1 = z["bbox"]
+            if not (x0 <= x <= x1 and y0 <= y <= y1) or not point_in_poly(x, y, z["rings"]):
+                continue
+            hits += 1
+            if z["no_electric"]:
+                E["fl"][i] = (E["fl"][i] & ~(F_EBIKE_FWD | F_EBIKE_BWD)) | F_NO_ELECTRIC
+            if z["bike_max_kmh"]:
+                L = E["len"][i] / 10
+                E["tb"][i] = max(E["tb"][i], round(L / (z["bike_max_kmh"] / 3.6) * 10))
+    return hits
+
+
 def make_links(E, cand):
     """In OSM a cycle path usually meets the street through a few metres of footway or
     pavement. Footway pieces within LINK_MAX_M of a bike path (measured along footways)
@@ -449,7 +491,7 @@ def make_links(E, cand):
     return made
 
 
-def build(src, zones_path=None, bbox=None):
+def build(src, zones_path=None, bbox=None, restrictions_path=None):
     t0 = time.time()
     c = Collector(bbox)
     c.apply_file(src, locations=True, idx="flex_mem")
@@ -525,6 +567,8 @@ def build(src, zones_path=None, bbox=None):
                 E["geo"].append(geo)
 
     links = make_links(E, link_cand)
+    restricted = apply_restrictions(E, node_lon, node_lat, load_restrictions(restrictions_path))
+    print(f"{restricted} edges inside restricted zones", file=sys.stderr)
     zones = load_zones(zones_path)
     node_flags = [0] * len(node_lon)
     if zones:
@@ -555,11 +599,12 @@ def main():
     ap.add_argument("output")
     ap.add_argument("--zones", default=None, help="GeoJSON polygons of bicycle zones (sign 5.39)")
     ap.add_argument("--bbox", default=None, help="minlon,minlat,maxlon,maxlat: keep only ways touching it")
+    ap.add_argument("--restrictions", default=None, help="GeoJSON zones with local rules (no_electric, bike_max_kmh)")
     args = ap.parse_args()
     bbox = [float(v) for v in args.bbox.split(",")] if args.bbox else None
     if bbox and len(bbox) != 4:
         ap.error("--bbox needs four numbers: minlon,minlat,maxlon,maxlat")
-    data = build(args.input, args.zones, bbox)
+    data = build(args.input, args.zones, bbox, args.restrictions)
     with open(args.output, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
 

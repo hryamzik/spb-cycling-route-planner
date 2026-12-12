@@ -18,6 +18,7 @@ PY    := $(VENV)/bin/python
 STAMP := $(VENV)/.installed
 GRAPH := site/data/graph.json
 ZONES := data/bike_zones.geojson
+RESTRICTIONS := data/restricted_zones.geojson
 
 .DEFAULT_GOAL := help
 .PHONY: help run serve venv data graph update test clean distclean
@@ -51,9 +52,9 @@ $(OSM_FILE):
 
 graph: $(GRAPH) ## build the routing graph
 
-$(GRAPH): $(STAMP) $(OSM_FILE) scripts/build_graph.py $(ZONES)
+$(GRAPH): $(STAMP) $(OSM_FILE) scripts/build_graph.py $(ZONES) $(RESTRICTIONS)
 	@mkdir -p $(dir $@)
-	$(PY) scripts/build_graph.py $(OSM_FILE) $@ --zones $(ZONES) --bbox $(BBOX)
+	$(PY) scripts/build_graph.py $(OSM_FILE) $@ --zones $(ZONES) --restrictions $(RESTRICTIONS) --bbox $(BBOX)
 
 update: ## re-download OSM data and rebuild the graph
 	rm -f $(OSM_FILE)

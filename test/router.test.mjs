@@ -418,4 +418,23 @@ test('divided road: the finish may be on either carriageway (no loop to reach th
   }
 });
 
+test('no-electric zone (park rules): e-bikes may not ride or push through, bicycles may', () => {
+  const park = F.WALK | F.RIDE_FWD | F.RIDE_BWD | F.NO_ELECTRIC;      // EBIKE flags cleared by the build
+  const { graph: G, ll } = mini(
+    { A: [0, 0], P: [200, 0], B: [400, 0], D1: [0, -300], D2: [400, -300] },
+    [['A', 'P', 'Park path', false, park], ['P', 'B', 'Park path', false, park],
+     ['A', 'D1', 'Detour'], ['D1', 'D2', 'Detour'], ['D2', 'B', 'Detour']]);
+  const from = ll([0, -10]), to = ll([400, -10]);
+  G.setProfile(PROFILES.bike);
+  const b = G.route(G.snapAll(...from), G.snapAll(...to), { rules: RULES.none });
+  assert.ok(b.legs.some((l) => G.names[G.nm[l.de >> 1]] === 'Park path'), 'bicycle goes through the park');
+  for (const profile of [PROFILES.ebike, PROFILES.cargo]) {
+    G.setProfile(profile);
+    for (const extra of [{}, { allowWalk: true }]) {
+      const r = G.route(G.snapAll(...from), G.snapAll(...to), { rules: RULES.none, profile, ...extra });
+      assert.ok(r && !r.legs.some((l) => G.names[G.nm[l.de >> 1]] === 'Park path'), `${profile} ${JSON.stringify(extra)} keeps out`);
+    }
+  }
+});
+
 console.log(`\n${pass} tests passed`);

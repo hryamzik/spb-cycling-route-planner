@@ -99,7 +99,7 @@ jobs:
         run: |
           mkdir -p site/data
           python scripts/build_graph.py "$OSM_FILE" site/data/graph.json \
-            --zones data/bike_zones.geojson --bbox "$BBOX"
+            --zones data/bike_zones.geojson --restrictions data/restricted_zones.geojson --bbox "$BBOX"
           ls -lh site/data
 
       - uses: actions/configure-pages@v5
