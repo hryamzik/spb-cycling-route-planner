@@ -49,6 +49,7 @@ export const DEFAULTS = {
   avoidMovableBridges: false,
   pathsExempt: false,   // treat separate cycle paths as not being "roads"
   leftAngle: 40,        // degrees; a turn sharper than this to the left is a left turn
+  leftAngleTurn: 25,    // ...or sharper than this, when a straighter way on exists (you leave your road)
   uturnAngle: 150,      // degrees
   allowWalk: false,     // true: may dismount and push the bike (left turns, footways)
   walkCrossings: false, // true: may dismount just to walk across pedestrian crossings (24.6.1)
@@ -60,6 +61,7 @@ export const DEFAULTS = {
 
 const RIDE = 0, WALK = 1;
 const SAME_STREET_MAX_BEND = 60; // degrees
+const BEARING_REACH_M = 30;      // directions at a junction are measured this far along each road
 const CONNECTOR_MAX_M = 30;      // edges shorter than this between junctions are connectors
 const CHAIN_MAX = 6, CHAIN_MAX_M = 100; // a run of connectors is judged as one manoeuvre up to this
 const REVERSAL_MAX_M = 60;       // doubling back within this distance (through short pieces) is a U-turn
@@ -172,8 +174,55 @@ export class Graph {
 
   /** Signed turn angle in degrees: negative = left, positive = right. */
   turnAngle(din, dout) {
-    return ((this.startBearing(dout) - this.endBearing(din) + 540) % 360) - 180;
+    return ((this.farStart(dout) - this.farEnd(din) + 540) % 360) - 180;
   }
+
+  /**
+   * Direction of travel leaving the tail of de, measured to a point BEARING_REACH_M along
+   * the road (continuing through plain bends if de is shorter). Roads often curve in the
+   * last few metres before a junction; measuring further away gives the angle a rider
+   * actually turns through. Cached per directed edge.
+   */
+  farStart(de) {
+    if (!this._far) { this._far = new Int16Array(2 * this.M).fill(-1); }
+    let b = this._far[de];
+    if (b >= 0) return b;
+    const x0 = this.lon[this.tail(de)], y0 = this.lat[this.tail(de)];
+    const kx = Math.cos((y0 * Math.PI) / 180);
+    let cur = de, need = BEARING_REACH_M, px = x0, py = y0, tx = x0, ty = y0;
+    for (let hop = 0; hop < 4 && need > 0; hop++) {
+      const c = this.coords(cur);
+      for (let i = 1; i < c.length && need > 0; i++) {
+        const d = Math.hypot((c[i][0] - px) * kx, c[i][1] - py) * 111200;
+        if (d >= need) { const u = need / d; tx = px + u * (c[i][0] - px); ty = py + u * (c[i][1] - py); need = 0; break; }
+        need -= d; px = c[i][0]; py = c[i][1]; tx = px; ty = py;
+      }
+      if (need <= 0) break;
+      const v = this.head(cur);
+      let nxt = -1;
+      if (this.outStart[v + 1] - this.outStart[v] === 2) {
+        nxt = this.out[this.outStart[v]] === (cur ^ 1) ? this.out[this.outStart[v] + 1] : this.out[this.outStart[v]];
+      } else {
+        // at a junction, keep following the same street (its straightest continuation)
+        let best = 999;
+        for (let k = this.outStart[v]; k < this.outStart[v + 1]; k++) {
+          const d = this.out[k];
+          if (d === (cur ^ 1) || this.nm[d >> 1] !== this.nm[cur >> 1] || !this.names[this.nm[cur >> 1]]) continue;
+          const a = Math.abs(((this.startBearing(d) - this.endBearing(cur) + 540) % 360) - 180);
+          if (a < 30 && a < best) { best = a; nxt = d; }
+        }
+      }
+      if (nxt < 0) break;
+      cur = nxt;
+    }
+    if (tx === x0 && ty === y0) b = this.startBearing(de);
+    else b = Math.round((Math.atan2((tx - x0) * kx, ty - y0) * 180 / Math.PI + 360) % 360) % 360;
+    this._far[de] = b;
+    return b;
+  }
+
+  /** Direction of travel arriving at the head of de, measured from BEARING_REACH_M back. */
+  farEnd(de) { return (this.farStart(de ^ 1) + 180) % 360; }
 
   /** Coordinates [[lon,lat],...] of a directed edge, optionally only the part from f0 to f1. */
   coords(de, f0 = 0, f1 = 1) {
@@ -219,6 +268,34 @@ export class Graph {
     // a rideable street within reasonable distance always wins over a pavement
     if (ride && (!walk || ride.dist <= 120 || ride.dist <= walk.dist + 60)) return ride;
     return walk || ride;
+  }
+
+  /**
+   * All reasonable start/finish points for a click: the nearest rideable point, plus the
+   * nearest point on every other rideable street within `extra` metres of it (the other
+   * carriageway of a divided road, a parallel bike path). Each gets `pen` = its extra
+   * distance in deciseconds so the nearer one wins when all else is equal.
+   */
+  snapAll(lon, lat, { allowWalk = true, radius = 400, extra = 25, perMetre = 5 } = {}) {
+    const first = this.snap(lon, lat, { allowWalk, radius });
+    if (!first) return [];
+    if (!(this.canRide(2 * first.e) || this.canRide(2 * first.e + 1))) return [first];
+    const { cellX, cellY, map } = this._eidx;
+    const kx = Math.cos((lat * Math.PI) / 180) * 111320, ky = 110540;
+    const cx = Math.floor(lon / cellX), cy = Math.floor(lat / cellY), out = [{ ...first, pen: 0 }];
+    const seen = new Set([first.e]);
+    const reach = first.dist + extra;
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
+      for (const e of map.get((cx + dx) * 1000003 + (cy + dy)) || []) {
+        if (seen.has(e) || !(this.canRide(2 * e) || this.canRide(2 * e + 1))) continue;
+        seen.add(e);
+        const p = projectOnto(this.coords(2 * e), lon, lat, kx, ky);
+        if (p.dist > reach) continue;
+        out.push({ e, t: p.t, lon: p.lon, lat: p.lat, dist: p.dist, pen: Math.round((p.dist - first.dist) * perMetre) });
+      }
+    }
+    // keep the nearest few, one per street name + direction would be ideal; nearest 8 is plenty
+    return out.sort((a, b) => a.dist - b.dist).slice(0, 8);
   }
 
   _buildEdgeIndex() {
@@ -289,7 +366,27 @@ export class Graph {
     const nIn = this.nm[din >> 1];
     if (junction && !isU && Math.abs(ang) <= SAME_STREET_MAX_BEND && this.names[nIn] &&
         this.nm[dout >> 1] === nIn && this._straightestSameName(din, v) === dout) ang = 0;
+    // Leaving the straight-ahead road at an angle is a turn even if gentle: if a straighter
+    // way on exists, a bend of leftAngleTurn or more to the left counts as a left turn.
+    if (junction && ang < -o.leftAngleTurn && ang >= -o.leftAngle && this._straightestAt(din, v) !== dout)
+      ang = -o.leftAngle - 1;
     return this._judge(ang, din, dout, v, o);
+  }
+
+  /** The straightest way on from din at v, over all roads and rideable ways (any vehicle). */
+  _straightestAt(din, v) {
+    if (!this._straight) this._straight = new Int32Array(2 * this.M).fill(-2);
+    let best = this._straight[din];
+    if (best !== -2) return best;
+    let bestA = 999; best = -1;
+    for (let k = this.outStart[v]; k < this.outStart[v + 1]; k++) {
+      const d = this.out[k];
+      if (d === (din ^ 1) || !(this.fl[d >> 1] & (F.ROAD | F.RIDE_FWD | F.RIDE_BWD | F.EBIKE_FWD | F.EBIKE_BWD))) continue;
+      const a = Math.abs(this.turnAngle(din, d));
+      if (a < bestA) { bestA = a; best = d; }
+    }
+    this._straight[din] = best;
+    return best;
   }
 
   /**
@@ -359,15 +456,20 @@ export class Graph {
 
   /**
    * Find the cheapest route.
-   * src/dst are either node indices or snapped points from snap() ({ e, t, ... }):
-   * with snapped points the route starts and ends part-way along a street.
+   * src/dst are node indices, snapped points from snap() ({ e, t, ... }), or arrays of
+   * snapped points (from snapAll): the route may start/finish at any of them, e.g. either
+   * carriageway of a divided road. A snapped point's `pen` (deciseconds) is added to the cost.
    * Returns { legs: [{ de, mode, f0, f1 }], stats } or null.
    * f0/f1 are the fractions of the directed edge that the leg covers.
    */
   route(src, dst, options = {}) {
     const o = { ...DEFAULTS, ...options, turnPenalty: { ...DEFAULTS.turnPenalty, ...(options.turnPenalty || {}) } };
-    const srcSnap = typeof src === 'object' && src !== null ? src : null;
-    const dstSnap = typeof dst === 'object' && dst !== null ? dst : null;
+    const asList = (x) => (Array.isArray(x) ? (x.length ? x : null) : typeof x === 'object' && x !== null ? [x] : null);
+    const srcList = asList(src), dstList = asList(dst);
+    const srcSnap = srcList ? srcList[0] : null, dstSnap = dstList ? dstList[0] : null;
+    const dstOn = new Map(); // edge -> snapped finish points on it
+    if (dstList) for (const t of dstList) { if (!dstOn.has(t.e)) dstOn.set(t.e, []); dstOn.get(t.e).push(t); }
+    const startSnap = new Map(); // start state -> the snapped start point it came from
     if ((!srcSnap && !(src >= 0)) || (!dstSnap && !(dst >= 0))) return null;
     this.setProfile(o.profile);
     if (!srcSnap && !dstSnap && src === dst) return { legs: [], stats: emptyStats() };
@@ -396,9 +498,15 @@ export class Graph {
     const posOn = (snap, de) => (de & 1 ? 1 - snap.t : snap.t);
 
     // best way found so far to finish part-way along the target edge
-    let best = Infinity, bestFrom = -1, bestDe = -1, bestMode = 0, bestVia = null;
-    const offer = (cost, from, de, mode, chain = null) => {
-      if (cost < best) { best = cost; bestFrom = from; bestDe = de; bestMode = mode; bestVia = chain; }
+    let best = Infinity, bestFrom = -1, bestDe = -1, bestMode = 0, bestVia = null, bestT = null, bestS0 = null;
+    const offer = (cost, from, de, mode, chain = null, t = dstSnap, s0 = null) => {
+      cost += t && t.pen ? t.pen : 0;
+      if (cost < best) { best = cost; bestFrom = from; bestDe = de; bestMode = mode; bestVia = chain; bestT = t; bestS0 = s0; }
+    };
+    // offer every finish point on the edge of directed edge de: cost0 + cost of the part ridden
+    const offerOn = (de, cost0, edgeCost, from, mode, chain = null) => {
+      const ts = dstOn.get(de >> 1);
+      if (ts) for (const t of ts) offer(cost0 + edgeCost * posOn(t, de), from, de, mode, chain, t);
     };
     // Ride on through a run of short pieces (< CONNECTOR_MAX_M), judging the manoeuvre as a
     // whole: a reversal of more than uturnAngle made through short pieces is a U-turn (tiny
@@ -430,7 +538,7 @@ export class Graph {
           if (acc < -o.leftAngle && acc >= -o.uturnAngle && this._judge(acc, connDin, d2, w, o) < 0) continue;
         }
         const c = cost + t2 + rideCost[d2];
-        if (dstSnap && (d2 >> 1) === dstSnap.e) offer(cost + t2 + rideCost[d2] * posOn(dstSnap, d2), s, d2, RIDE, chain);
+        if (dstList) offerOn(d2, cost + t2, rideCost[d2], s, RIDE, chain);
         const L = lenSum + this.len[d2 >> 1];
         if (this._isShort(d2) && chain.length < CHAIN_MAX && L <= CHAIN_MAX_M) {
           const isConn = this._isConnector(d2);
@@ -442,18 +550,21 @@ export class Graph {
     };
 
     // ---- start states
-    if (srcSnap) {
-      for (const de of [2 * srcSnap.e, 2 * srcSnap.e + 1]) {
-        if (blocked(de)) continue;
-        const rest = 1 - posOn(srcSnap, de);
-        if (rideCost[de] >= 0) push(de * 2 + RIDE, rideCost[de] * rest, -1);
-        if (walkOk(de)) push(de * 2 + WALK, walkCost(de) * rest + o.remountPenalty, -1);
-        // start and finish on the same street, finish ahead of us
-        if (dstSnap && dstSnap.e === srcSnap.e) {
-          const span = posOn(dstSnap, de) - posOn(srcSnap, de);
-          if (span >= 0) {
-            if (rideCost[de] >= 0) offer(rideCost[de] * span, -2, de, RIDE);
-            else if (walkOk(de)) offer(walkCost(de) * span, -2, de, WALK);
+    if (srcList) {
+      for (const s0 of srcList) {
+        const pen = s0.pen || 0;
+        for (const de of [2 * s0.e, 2 * s0.e + 1]) {
+          if (blocked(de)) continue;
+          const rest = 1 - posOn(s0, de);
+          const pr = (st, c) => { const before = g[st]; push(st, c, -1); if (g[st] < before) startSnap.set(st, s0); };
+          if (rideCost[de] >= 0) pr(de * 2 + RIDE, pen + rideCost[de] * rest);
+          if (walkOk(de)) pr(de * 2 + WALK, pen + walkCost(de) * rest + o.remountPenalty);
+          // start and finish on the same street, finish ahead of us
+          for (const t of dstOn.get(s0.e) || []) {
+            const span = posOn(t, de) - posOn(s0, de);
+            if (span < 0) continue;
+            if (rideCost[de] >= 0) offer(pen + rideCost[de] * span, -2, de, RIDE, null, t, s0);
+            else if (walkOk(de)) offer(pen + walkCost(de) * span, -2, de, WALK, null, t, s0);
           }
         }
       }
@@ -463,10 +574,9 @@ export class Graph {
         if (blocked(de)) continue;
         if (rideCost[de] >= 0) push(de * 2 + RIDE, rideCost[de], -1);
         if (walkOk(de)) push(de * 2 + WALK, walkCost(de) + o.remountPenalty, -1);
-        if (dstSnap && (de >> 1) === dstSnap.e) {
-          const f = posOn(dstSnap, de);
-          if (rideCost[de] >= 0) offer(rideCost[de] * f, -1, de, RIDE);
-          else if (walkOk(de)) offer(walkCost(de) * f + o.remountPenalty, -1, de, WALK);
+        if (dstList) {
+          if (rideCost[de] >= 0) offerOn(de, 0, rideCost[de], -1, RIDE);
+          else if (walkOk(de)) offerOn(de, o.remountPenalty, walkCost(de), -1, WALK);
         }
       }
     }
@@ -484,15 +594,14 @@ export class Graph {
       for (let k = this.outStart[v]; k < this.outStart[v + 1]; k++) {
         const dout = this.out[k];
         if (dout === (din ^ 1) || blocked(dout)) continue;
-        const onTarget = dstSnap && (dout >> 1) === dstSnap.e;
-        const frac = onTarget ? posOn(dstSnap, dout) : 1;
+        const onTarget = dstList !== null && dstOn.has(dout >> 1);
         const rc = rideCost[dout];
         if (rc >= 0) {
           let extra = -1;
           if (m === RIDE) extra = this.turnCost(din, dout, v, o);
           else extra = o.remountPenalty;
           if (extra >= 0) {
-            if (onTarget) offer(base + extra + rc * frac, s, dout, RIDE);
+            if (onTarget) offerOn(dout, base + extra, rc, s, RIDE);
             if (m === RIDE && this._isShort(dout)) {
               const a1 = this.turnAngle(din, dout), conn = this._isConnector(dout);
               const L1 = this.len[dout >> 1];
@@ -505,7 +614,7 @@ export class Graph {
         if (walkOk(dout)) {
           const c0 = base + (m === RIDE ? o.dismountPenalty : 0);
           push(dout * 2 + WALK, c0 + walkCost(dout), s);
-          if (onTarget) offer(c0 + walkCost(dout) * frac, s, dout, WALK);
+          if (onTarget) offerOn(dout, c0, walkCost(dout), s, WALK);
         }
       }
     }
@@ -519,8 +628,8 @@ export class Graph {
       states.reverse();
       legs = this._expand(states, via);
       if (bestVia) for (const d of bestVia) legs.push({ de: d, mode: RIDE, f0: 0, f1: 1 });
-      const last = { de: bestDe, mode: bestMode, f0: 0, f1: posOn(dstSnap, bestDe) };
-      if (bestFrom === -2) last.f0 = posOn(srcSnap, bestDe); // same street
+      const last = { de: bestDe, mode: bestMode, f0: 0, f1: posOn(bestT, bestDe) };
+      if (bestFrom === -2) last.f0 = posOn(bestS0, bestDe); // same street
       legs.push(last);
     } else {
       if (found < 0) return null;
@@ -529,9 +638,19 @@ export class Graph {
       states.reverse();
       legs = this._expand(states, via);
     }
-    if (srcSnap && legs.length && legs[0].de >> 1 === srcSnap.e) legs[0].f0 = posOn(srcSnap, legs[0].de);
+    // where the route really starts / ends (which of the candidate points)
+    let s0 = bestFrom === -2 ? bestS0 : null;
+    if (!s0 && srcList) {
+      let first = bestFrom >= 0 ? bestFrom : -1;
+      if (first >= 0) while (prev[first] >= 0) first = prev[first];
+      s0 = first >= 0 ? startSnap.get(first) : null;
+    }
+    if (s0 && legs.length && legs[0].de >> 1 === s0.e && bestFrom !== -2) legs[0].f0 = posOn(s0, legs[0].de);
+    if (!dstList && srcSnap && legs.length && legs[0].de >> 1 === srcSnap.e) legs[0].f0 = posOn(srcSnap, legs[0].de);
     legs = legs.filter((l) => l.f1 - l.f0 > 1e-9 || legs.length === 1);
-    return { legs, stats: this._stats(legs, o, popped) };
+    const res = { legs, stats: this._stats(legs, o, popped) };
+    res.from = s0 || srcSnap; res.to = bestT || dstSnap;
+    return res;
   }
 
   _expand(states, via) {

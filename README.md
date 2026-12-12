@@ -124,7 +124,7 @@ cached copy, so one failed download doesn't break the deploy.
 
 ## Known limits / ideas
 
-- Start and finish snap to the nearest point on a street the chosen vehicle can ride (within ~120 m), so routes begin and end mid-street. A pavement wins only if no rideable street is nearby. In St Petersburg pavements are mapped as separate footways, so snapping to the nearest node used to land on them and force a walk.
+- Start and finish snap to the nearest point on a street the chosen vehicle can ride (within ~120 m), so routes begin and end mid-street. Every other rideable street within 25 m of that point is a candidate too, with a small penalty per extra metre. On a divided road that means either carriageway, so a finish that lands on the far one doesn't force a loop to arrive in its direction. A pavement wins only if no rideable street is nearby. In St Petersburg pavements are mapped as separate footways, so snapping to the nearest node used to land on them and force a walk.
 - When the route includes walking, the app checks whether it can be avoided at all. If not, it labels it "иначе не доехать": no ride-only way in exists (a footway link, a one-way street, or a destination that needs a left turn).
 - Turn detection uses geometry only:
   - Following the same street name through a junction counts as straight only for bends up to 60°. At the end of a divided road, the "same street" continues on the opposite carriageway, and that is a U-turn.

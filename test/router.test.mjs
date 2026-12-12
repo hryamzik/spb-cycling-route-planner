@@ -306,14 +306,17 @@ test('a left turn split over a short connector (-38° then -39°) is still a lef
     { P0: [-200, 0], J1: [0, 0], P1: [200, 0], J2, S2, S3 },
     [['P0', 'J1', 'Main', true], ['J1', 'P1', 'Main', true], ['J1', 'J2', '', true], ['J2', 'S2', 'North street', true], ['J2', 'S3', 'East street', true]]);
   G.setProfile(PROFILES.bike);
-  const o = { ...DEFAULTS, rules: RULES.y2027 };
+  // exercise the multi-step logic with a single 40° threshold (by default the first 38° bend
+  // off a road that carries straight on is already a left turn on its own)
+  const o = { ...DEFAULTS, rules: RULES.y2027, leftAngleTurn: 40 };
+  assert.ok(G.turnCost(0, 4, id.J1, { ...DEFAULTS, rules: RULES.y2027 }) < 0, 'by default: leaving the main road 38° left is a left turn');
   assert.ok(G.turnCost(0, 4, id.J1, o) >= 0 && G.turnCost(4, 6, id.J2, o) >= 0, 'each step alone looks allowed');
   assert.equal(G.comboCost(0, 4, 6, o), -1, 'but together they are a left turn');
   const from = G.snap(...ll([-100, 0])), to = G.snap(...ll([J2[0] + 75 * Math.sin(rad(13)), J2[1] + 75 * Math.cos(rad(13))]));
-  assert.equal(G.route(from, to, { rules: RULES.y2027 }), null, 'no legal way in without dismounting');
+  assert.equal(G.route(from, to, { rules: RULES.y2027, leftAngleTurn: 40 }), null, 'no legal way in without dismounting');
   const free = G.route(from, to, { rules: RULES.none });
   assert.ok(free && legsUse(free, G, 2, 3), 'without the rule it goes through the connector');
-  assert.ok(G.route(from, G.snap(...ll([J2[0] + 75 * Math.sin(rad(100)), J2[1] + 75 * Math.cos(rad(100))])), { rules: RULES.y2027 }), 'the gentle path east stays open');
+  assert.ok(G.route(from, G.snap(...ll([J2[0] + 75 * Math.sin(rad(100)), J2[1] + 75 * Math.cos(rad(100))])), { rules: RULES.y2027, leftAngleTurn: 40 }), 'the gentle path east stays open');
 });
 
 test('a bike path joined by a short footway is reachable without dismounting; a long footway is not a link', () => {
@@ -367,6 +370,52 @@ test('two right turns onto a different street a short block away are allowed', (
   const r = G.route(G.snap(...ll([100, 0])), G.snap(...ll([100, -25])), { rules: RULES.y2027 });
   assert.ok(r, 'right, then right again onto another street');
   assert.equal(r.stats.lefts, 0);
+});
+
+test('bearing off a road that carries straight on, 35° to the left, is a left turn (Заслонова → Боровая)', () => {
+  // A street heading 54° meets a road; the road's other branch leaves at 18° (36° left of us)
+  const rad = (d) => d * Math.PI / 180;
+  const at = (b, d) => [d * Math.sin(rad(b)), d * Math.cos(rad(b))];
+  const { graph: G, ll } = mini(
+    { A: at(234, 150), J: [0, 0], C: at(54, 150), N: at(18, 150), S: at(198, 150) },
+    [['A', 'J', 'Zaslonova'], ['J', 'C', 'Zaslonova'], ['S', 'J', 'Borovaya'], ['J', 'N', 'Borovaya']]);
+  G.setProfile(PROFILES.bike);
+  const from = G.snap(...ll(at(234, 75))), to = G.snap(...ll(at(18, 75)));
+  const r = G.route(from, to, { rules: RULES.y2027 });
+  assert.ok(!r || !r.legs.some((l, i) => i && G.names[G.nm[r.legs[i - 1].de >> 1]] === 'Zaslonova' && G.names[G.nm[l.de >> 1]] === 'Borovaya'),
+    'may not bear left from Zaslonova onto Borovaya');
+  assert.ok(G.route(from, to, { rules: RULES.none }), 'fine without the rule');
+  // but where the road itself bends 35° and nothing goes straight on, it is not a turn
+  const bend = mini({ A: at(234, 150), J: [0, 0], N: at(18, 150), E: at(110, 150) },
+    [['A', 'J', 'Road'], ['J', 'N', 'Road'], ['J', 'E', 'Side street']]);
+  bend.graph.setProfile(PROFILES.bike);
+  assert.ok(bend.graph.route(bend.graph.snap(...bend.ll(at(234, 75))), bend.graph.snap(...bend.ll(at(18, 75))), { rules: RULES.y2027 }),
+    'following a road round its own 36° bend is allowed');
+});
+
+test('divided road: the finish may be on either carriageway (no loop to reach the far one)', () => {
+  // Avenue: southbound carriageway at x=0, northbound at x=20. Mira comes from the west
+  // and crosses both. The click is 8 m from the northbound and 12 m from the southbound one.
+  const { graph: G, ll } = mini(
+    { M0: [-200, 0], W: [0, 0], E: [20, 0], M1: [220, 0],
+      SN: [0, 300], SS: [0, -300], NS: [20, -300], NN: [20, 300] },
+    [['M0', 'W', 'Mira', true], ['W', 'E', 'Mira', true], ['E', 'M1', 'Mira', true],
+     ['SN', 'W', 'Avenue', true], ['W', 'SS', 'Avenue', true],
+     ['NS', 'E', 'Avenue', true], ['E', 'NN', 'Avenue', true]]);
+  G.setProfile(PROFILES.bike);
+  const from = G.snap(...ll([-100, 0]));
+  const click = ll([12, -60]);
+  const one = G.snap(...click), all = G.snapAll(...click);
+  assert.equal(G.startBearing(2 * one.e) < 90 || G.startBearing(2 * one.e) > 270, true, 'nearest is the northbound carriageway');
+  assert.ok(all.length >= 2, 'both carriageways are candidates');
+  for (const rules of [RULES.legacy, RULES.y2027]) {
+    const single = G.route(from, one, { rules });
+    const multi = G.route(from, all, { rules });
+    assert.ok(multi, rules);
+    assert.ok(multi.stats.distM < 300, `${rules}: turn right onto the near side, ${multi.stats.distM.toFixed(0)} m`);
+    assert.ok(!single || single.stats.distM > multi.stats.distM, `${rules}: single snap is worse or impossible`);
+    assert.equal(multi.stats.lefts, 0);
+  }
 });
 
 console.log(`\n${pass} tests passed`);

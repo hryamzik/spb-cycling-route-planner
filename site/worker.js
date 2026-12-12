@@ -24,9 +24,10 @@ async function load(url) {
 function run(from, to, options) {
   graph.setProfile(options.profile || 'bike');
   const snapOpts = { allowWalk: options.allowWalk !== false };
-  const s = graph.snap(from[0], from[1], snapOpts);
-  const t = graph.snap(to[0], to[1], snapOpts);
-  if (!s || !t) return { error: 'Точка слишком далеко от улиц, по которым можно проехать' };
+  // every rideable street right next to the click is a candidate (e.g. both carriageways)
+  const s = graph.snapAll(from[0], from[1], snapOpts);
+  const t = graph.snapAll(to[0], to[1], snapOpts);
+  if (!s.length || !t.length) return { error: 'Точка слишком далеко от улиц, по которым можно проехать' };
   const t0 = performance.now();
   const res = graph.route(s, t, options);
   const ms = performance.now() - t0;
@@ -38,7 +39,7 @@ function run(from, to, options) {
   return {
     geojson: graph.toGeoJSON(res, { rules: options.rules }),
     stats: { ...res.stats, points: pts, ms, walkForced },
-    snapped: [[s.lon, s.lat], [t.lon, t.lat]],
+    snapped: [[res.from.lon, res.from.lat], [res.to.lon, res.to.lat]],
   };
 }
 
