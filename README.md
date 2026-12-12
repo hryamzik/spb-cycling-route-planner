@@ -73,22 +73,26 @@ Also modelled:
 
 ## Run locally
 
-```bash
-pip install osmium            # plus osmium-tool from your package manager
-curl -LO https://download.geofabrik.de/russia/northwestern-fed-district-latest.osm.pbf
-osmium extract -b 29.40,59.62,30.80,60.25 northwestern-fed-district-latest.osm.pbf -o city.osm.pbf
-osmium tags-filter city.osm.pbf w/highway w/railway=tram -o roads.osm.pbf
-python scripts/build_graph.py roads.osm.pbf site/data/graph.json --zones data/bike_zones.geojson
-python -m http.server -d site 8000
-```
-
-Tests (synthetic street grid, runs in CI too):
+You need Python 3, `make` and `curl`. Node is only needed for the tests.
 
 ```bash
-python test/make_fixture.py test/out/fixture.osm
-python scripts/build_graph.py test/out/fixture.osm test/out/graph.json
-node test/router.test.mjs test/out/graph.json
+make run        # creates .venv, downloads the city extract (~50 MB), builds the graph, serves it
 ```
+
+Then open <http://localhost:8000/>. The first run takes a few minutes. After that, `make run`
+only rebuilds what changed.
+
+| target | what it does |
+|---|---|
+| `make run` | everything that's missing, then serve on `PORT` (default 8000) |
+| `make serve` | just serve the existing graph |
+| `make update` | download fresh OSM data and rebuild |
+| `make test` | router tests on a synthetic street grid (also run in CI) |
+| `make clean` / `make distclean` | remove the graph / also the venv and OSM data |
+
+Override any of `PORT`, `BBOX`, `OSM_URL` or `PYTHON`, e.g. `make run PORT=9000`.
+Locally the data comes from the weekly BBBike St Petersburg extract. CI uses the Geofabrik
+north-west Russia extract, clipped with `osmium`.
 
 ## Known limits / ideas
 

@@ -3,6 +3,10 @@
 
 Usage:
     python scripts/build_graph.py INPUT.osm.pbf OUTPUT.json [--zones data/bike_zones.geojson]
+                                  [--bbox minlon,minlat,maxlon,maxlat]
+
+--bbox keeps only ways that touch the box, so a regional extract can be used
+without the osmium command-line tool.
 
 The output is read by site/router.js. Every edge carries:
   * whether it can be ridden forward/backward and walked,
@@ -329,18 +333,29 @@ def load_zones(path):
 # ---------------------------------------------------------------- reading
 
 class Collector(osmium.SimpleHandler):
-    def __init__(self):
+    def __init__(self, bbox=None):
         super().__init__()
+        self.bbox = bbox
         self.ways = []          # (props, [(node_id, lon, lat), ...])
         self.trams = []         # [(lon, lat), ...] per tram way
 
+    def _inside(self, pts):
+        if not self.bbox:
+            return True
+        x0, y0, x1, y1 = self.bbox
+        return any(x0 <= x <= x1 and y0 <= y <= y1 for x, y in pts)
+
     def way(self, w):
         tags = {t.k: t.v for t in w.tags}
+        if "highway" not in tags and tags.get("railway") != "tram":
+            return
         if tags.get("railway") == "tram":
             try:
-                self.trams.append([(n.lon, n.lat) for n in w.nodes])
+                line = [(n.lon, n.lat) for n in w.nodes]
             except osmium.InvalidLocationError:
-                pass
+                return
+            if self._inside(line):
+                self.trams.append(line)
             return
         props = classify(tags)
         if props is None:
@@ -349,7 +364,7 @@ class Collector(osmium.SimpleHandler):
             nodes = [(n.ref, n.lon, n.lat) for n in w.nodes]
         except osmium.InvalidLocationError:
             nodes = [(n.ref, n.lon, n.lat) for n in w.nodes if n.location.valid()]
-        if len(nodes) >= 2:
+        if len(nodes) >= 2 and self._inside([(x, y) for _, x, y in nodes]):
             self.ways.append((props, nodes))
 
 
@@ -381,9 +396,9 @@ def near_tram(pts, grid, cell):
 
 # ---------------------------------------------------------------- building
 
-def build(src, zones_path=None):
+def build(src, zones_path=None, bbox=None):
     t0 = time.time()
-    c = Collector()
+    c = Collector(bbox)
     c.apply_file(src, locations=True, idx="flex_mem")
     print(f"read {len(c.ways)} ways, {len(c.trams)} tram ways in {time.time()-t0:.1f}s",
           file=sys.stderr)
@@ -479,8 +494,12 @@ def main():
     ap.add_argument("input")
     ap.add_argument("output")
     ap.add_argument("--zones", default=None, help="GeoJSON polygons of bicycle zones (sign 5.39)")
+    ap.add_argument("--bbox", default=None, help="minlon,minlat,maxlon,maxlat: keep only ways touching it")
     args = ap.parse_args()
-    data = build(args.input, args.zones)
+    bbox = [float(v) for v in args.bbox.split(",")] if args.bbox else None
+    if bbox and len(bbox) != 4:
+        ap.error("--bbox needs four numbers: minlon,minlat,maxlon,maxlat")
+    data = build(args.input, args.zones, bbox)
     with open(args.output, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
 
