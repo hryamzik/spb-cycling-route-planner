@@ -437,4 +437,18 @@ test('no-electric zone (park rules): e-bikes may not ride or push through, bicyc
   }
 });
 
+test('current rules: left allowed from a multi-lane road when the right lane may turn left (turn:lanes)', () => {
+  const road = F.ROAD | F.WALK | F.RIDE_FWD | F.EBIKE_FWD;
+  const mk = (rl) => mini({ A: [-200, 0], J: [0, 0], C: [200, 0], N: [0, 200] },
+    [['A', 'J', 'Wide', true, road | (rl ? F.RLANE_LEFT_FWD : 0)], ['J', 'C', 'Wide', true, road], ['J', 'N', 'North']]);
+  for (const [rl, want] of [[false, true], [true, false]]) {
+    const { graph: G } = mk(rl);
+    G.lf[0] = 3; // three lanes our way
+    G.setProfile(PROFILES.bike);
+    const banned = G.turnCost(0, 4, 1, { ...DEFAULTS, rules: RULES.legacy }) < 0;
+    assert.equal(banned, want, rl ? 'right lane may turn left: allowed' : 'no such lane: banned');
+    assert.ok(G.turnCost(0, 4, 1, { ...DEFAULTS, rules: RULES.y2027 }) < 0, '2027: banned regardless');
+  }
+});
+
 console.log(`\n${pass} tests passed`);

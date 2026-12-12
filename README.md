@@ -30,7 +30,7 @@ it compares the bearing you arrive on with the bearing you leave on:
 | turn angle | 2027 rules | current rules |
 |---|---|---|
 | right / straight | allowed | allowed |
-| left (< −40°) or U-turn (> 150°) | **forbidden** (except bike zones) | forbidden only off roads with trams or 2+ lanes your way |
+| left (< −40°) or U-turn (> 150°) | **forbidden** (except bike zones) | forbidden only off roads with trams or 2+ lanes your way, unless `turn:lanes` lets the rightmost lane turn left |
 
 To get "left", the router goes round the block with right turns. If you allow dismounting,
 it can also walk across (orange dashed line) and picks whichever is faster.

@@ -12,6 +12,7 @@ export const F = {
   LINK: 8192, // short footway piece joining a bike path, ridden slowly
   CROSSING: 16384, // pedestrian crossing of a carriageway
   NO_ELECTRIC: 32768, // zone where electric vehicles are banned (e.g. Елагин остров park)
+  RLANE_LEFT_FWD: 65536, RLANE_LEFT_BWD: 131072, // turn:lanes: the rightmost lane may turn left
 };
 
 // Vehicle profiles. The graph stores permissions and times for two base
@@ -416,9 +417,11 @@ export class Graph {
       if (o.pathsExempt && !(this.fl[din >> 1] & F.ROAD) && !(this.fl[dout >> 1] & F.ROAD)) return tp.left;
       return -1;
     }
-    // legacy rule: only on the road you are leaving, if it has trams or 2+ lanes your way
+    // legacy rule: only on the road you are leaving, if it has trams or 2+ lanes your way,
+    // except where left turns are allowed from the right-hand lane (turn:lanes)
     const e = din >> 1;
-    if ((this.fl[e] & F.ROAD) && ((this.fl[e] & F.TRAM) || this.lanesInDir(din) > 1)) return -1;
+    const rightLaneLeft = (this.fl[e] & (din & 1 ? F.RLANE_LEFT_BWD : F.RLANE_LEFT_FWD)) !== 0;
+    if ((this.fl[e] & F.ROAD) && ((this.fl[e] & F.TRAM) || this.lanesInDir(din) > 1) && !(rightLaneLeft && !isU)) return -1;
     return tp.left;
   }
 

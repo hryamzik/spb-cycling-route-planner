@@ -78,6 +78,19 @@ F_RIDE_FWD, F_RIDE_BWD, F_WALK, F_ROAD, F_TRAM, F_MOVABLE, F_STEPS = 1, 2, 4, 8,
 F_INFRA_FWD, F_INFRA_BWD, F_EBIKE_FWD, F_EBIKE_BWD, F_SIDEPATH, F_PAVEMENT, F_LINK, F_CROSSING = (
     128, 256, 512, 1024, 2048, 4096, 8192, 16384)
 F_NO_ELECTRIC = 32768   # inside a zone where electric vehicles are banned (park rules)
+# turn:lanes says the rightmost lane may turn left (current rules: then cyclists may too)
+F_RLANE_LEFT_FWD, F_RLANE_LEFT_BWD = 65536, 131072
+
+
+def right_lane_left(tags, oneway):
+    """(fwd, bwd): does the rightmost lane allow a left turn, per direction?"""
+    def ok(v):
+        return bool(v) and "left" in v.split("|")[-1].split(";")
+    if oneway in ("yes", "1", "true"):
+        return ok(tags.get("turn:lanes") or tags.get("turn:lanes:forward")), False
+    if oneway == "-1":
+        return False, ok(tags.get("turn:lanes") or tags.get("turn:lanes:backward"))
+    return ok(tags.get("turn:lanes:forward")), ok(tags.get("turn:lanes:backward"))
 # Short footway pieces that join a bike path to the network are ridden (see build()).
 LINK_MAX_M = 60.0   # measured along footways from the bike path
 LINK_KMH = 10.0
@@ -231,6 +244,8 @@ def classify(tags):
                       ("tram" in tags.get("embedded_rails", ""), F_TRAM),
                       (tags.get("bridge") == "movable" or "bridge:movable" in tags, F_MOVABLE),
                       (hw == "steps", F_STEPS),
+                      (road and right_lane_left(tags, oneway)[0], F_RLANE_LEFT_FWD),
+                      (road and right_lane_left(tags, oneway)[1], F_RLANE_LEFT_BWD),
                       # a pedestrian crossing of a carriageway (24.6.1: cross on foot)
                       (hw in ("footway", "path") and (tags.get("footway") == "crossing" or "crossing" in tags)
                        and not ride_ok, F_CROSSING)):
