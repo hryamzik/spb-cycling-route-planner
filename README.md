@@ -1,0 +1,103 @@
+# Saint-Petersburg cycling
+
+Bike and e-bike routes in St Petersburg without left turns.
+
+A static web map that plans bicycle routes under the traffic rules that take effect
+on **1 March 2027** (Government decree No. 1622 of 28.11.2026). The new paragraph 24.8 of the rules says:
+
+> «поворачивать налево или разворачиваться на дорогах (за исключением дорог, находящихся в велосипедных зонах)»
+
+In other words, cyclists may not turn left or make a U-turn on any road, except inside bicycle zones.
+Source: <http://publication.pravo.gov.ru/document/0001202611300047>
+
+Everything runs on GitHub Pages. Routes are calculated in the browser, with no server.
+
+## How it works
+
+```
+GitHub Action (weekly)                         Browser
+──────────────────────                         ───────
+Geofabrik NW-Russia extract                    MapLibre map (OpenFreeMap tiles)
+ → osmium: clip to SPb, keep highways+trams    Web Worker loads data/graph.json
+ → scripts/build_graph.py → graph.json   ───▶  router.js: edge-based A*
+ → deploy site/ to Pages
+```
+
+**Turn-aware routing.** A normal router searches over intersections and can't see turns.
+This one searches over *(road segment you arrived on, riding or walking)*. At every junction
+it compares the bearing you arrive on with the bearing you leave on:
+
+| turn angle | 2027 rules | current rules |
+|---|---|---|
+| right / straight | allowed | allowed |
+| left (< −40°) or U-turn (> 150°) | **forbidden** (except bike zones) | forbidden only off roads with trams or 2+ lanes your way |
+
+To get "left", the router either goes round the block with right turns, or dismounts
+and walks across (orange dashed line). Both are legal, and it picks whichever is faster.
+The slider sets how much a dismount "costs".
+
+**Two vehicles.**
+
+| | 🚲 Bicycle | ⚡ Pedal-assist e-bike (≤ 0.25 kW, ≤ 25 km/h) |
+|---|---|---|
+| Legal class from 2027 (п. 1.2) | велосипед | средство индивидуальной мобильности (СИМ) |
+| Pavements / footways | walk only | may ride where there's no bike path or lane (24.21) |
+| Carriageway | right edge (24.2) | only where the limit is ≤ 60 km/h |
+| No left / U-turns (24.8) | yes | yes |
+| Cruising speed used | 13–17 km/h | 20–22 km/h, 10–12 on pavements |
+
+An e-bike with a motor over 0.25 kW is legally a moped. That isn't supported.
+
+**Bike lanes and paths.** Bike infrastructure is read per direction. `cycleway:right=lane`
+counts only for the forward direction, `cycleway:left` only for backward, and contraflow
+lanes on one-way streets are handled. A bike lane makes even an avenue "calm". If a road has
+a separately mapped cycle track (`cycleway:*=separate`, `bicycle=use_sidepath`), the
+carriageway is heavily penalised, because п. 24.2 only lets you ride on it when there is no
+bike path. The "infrastructure vs traffic" slider adds extra weight to riding in traffic
+without a lane. The busier the road, the stronger the push, so quiet residential streets
+stay usable. The panel shows what share of the route uses bike infrastructure, and a map
+layer shows all paths and lanes.
+
+Also modelled:
+- 24.6¹: you can only cross a carriageway on a bike crossing, otherwise on foot. Footways and pavements are walk-only, so a `footway=crossing` is crossed on foot.
+- One-way streets (respecting `oneway:bicycle=no` and contraflow lanes), steps, and cobbles (`surface=sett` is common in SPb; an e-bike slows down less on them).
+- Drawbridges (`bridge=movable`), with an option to avoid them at night.
+- Bicycle zones (sign 5.39). These are almost never mapped in OSM, so draw them in `data/bike_zones.geojson`.
+
+## Deploy
+
+1. Create a GitHub repo and push this folder to `main`.
+2. **Settings → Pages → Source: GitHub Actions.**
+3. The workflow `.github/workflows/pages.yml` runs: tests → download OSM → build the graph → deploy.
+   It reruns every Monday for fresh map data, and you can also run it by hand from the Actions tab.
+
+## Run locally
+
+```bash
+pip install osmium            # plus osmium-tool from your package manager
+curl -LO https://download.geofabrik.de/russia/northwestern-fed-district-latest.osm.pbf
+osmium extract -b 29.40,59.62,30.80,60.25 northwestern-fed-district-latest.osm.pbf -o city.osm.pbf
+osmium tags-filter city.osm.pbf w/highway w/railway=tram -o roads.osm.pbf
+python scripts/build_graph.py roads.osm.pbf site/data/graph.json --zones data/bike_zones.geojson
+python -m http.server -d site 8000
+```
+
+Tests (synthetic street grid, runs in CI too):
+
+```bash
+python test/make_fixture.py test/out/fixture.osm
+python scripts/build_graph.py test/out/fixture.osm test/out/graph.json
+node test/router.test.mjs test/out/graph.json
+```
+
+## Known limits / ideas
+
+- Points snap to the nearest junction, not the nearest point on a street.
+- Turn detection uses geometry only (plus "same street name round a bend = not a turn"). Complex junctions, slip roads and dual carriageways can be misclassified.
+- Whether a separate cycle path counts as a "road" for 24.8 is open to interpretation. There's a checkbox to treat them as exempt.
+- For СИМ, "only where there's no bike path" (24.21) is approximated with costs: pavements are slower and more "stressful" than bike paths, but they aren't forbidden next to a bike path.
+- Restricted zones for СИМ (sign 5.43) aren't mapped in OSM.
+- The whole city graph is one file, probably 10–20 MB gzipped. If it's too heavy on mobile, split it into tiles or switch to a binary format.
+- The old rule's lane counts fall back to defaults when OSM has no `lanes` tag. Tram detection relies on the road and track being close together.
+
+Not legal advice.

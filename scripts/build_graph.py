@@ -1,0 +1,489 @@
+#!/usr/bin/env python3
+"""Build a compact cycling/walking routing graph from an OpenStreetMap extract.
+
+Usage:
+    python scripts/build_graph.py INPUT.osm.pbf OUTPUT.json [--zones data/bike_zones.geojson]
+
+The output is read by site/router.js. Every edge carries:
+  * whether it can be ridden forward/backward and walked,
+  * riding time, riding "cost" (time x traffic stress) and walking time,
+  * lanes per direction and tram presence (needed for the pre-2027 rule),
+  * start/end bearings (needed to classify turns),
+  * the interior geometry, delta-encoded.
+Graph nodes are only the junctions and way ends, so the file stays small.
+"""
+import argparse
+import json
+import math
+import sys
+import time
+from collections import defaultdict
+
+import osmium
+
+# ---------------------------------------------------------------- tag rules
+#
+# Two vehicle profiles:
+#   bike  - "велосипед" (pedals only). Rides cycle paths, bike lanes and the
+#           right edge of the carriageway (ПДД 24.1, 24.2). Not pavements.
+#   ebike - pedal-assist e-bike up to 0.25 kW / 25 km/h, which the 2027 rules
+#           class as "средство индивидуальной мобильности" (СИМ, п. 1.2).
+#           May also ride pavements/footways where there is no bike
+#           infrastructure (24.21), and the carriageway only where the speed
+#           limit is 60 km/h or less.
+
+ROAD_CLASSES = {
+    # highway: (class, bike km/h, ebike km/h, stress, default lanes per direction)
+    "primary": (1, 13.0, 20.0, 1.45, 2),
+    "primary_link": (1, 13.0, 20.0, 1.45, 1),
+    "secondary": (2, 14.0, 20.0, 1.30, 2),
+    "secondary_link": (2, 14.0, 20.0, 1.30, 1),
+    "tertiary": (3, 15.0, 21.0, 1.15, 1),
+    "tertiary_link": (3, 15.0, 21.0, 1.15, 1),
+    "unclassified": (4, 15.0, 21.0, 1.05, 1),
+    "residential": (4, 15.0, 21.0, 1.00, 1),
+    "road": (4, 15.0, 20.0, 1.05, 1),
+    "living_street": (5, 12.0, 15.0, 1.00, 1),
+    "service": (5, 13.0, 17.0, 1.05, 1),
+    "track": (6, 11.0, 16.0, 1.10, 1),
+}
+# Not carriageways: (class, bike km/h, ebike km/h, bike stress, ebike stress on it)
+PATH_CLASSES = {
+    "cycleway": (7, 17.0, 22.0, 0.95, 0.95),
+    "path": (8, 14.0, 18.0, 1.00, 1.10),
+    "footway": (9, 14.0, 12.0, 1.00, 1.25),
+    "pedestrian": (9, 12.0, 10.0, 1.00, 1.35),
+    "bridleway": (8, 10.0, 12.0, 1.10, 1.20),
+    "steps": (10, 0.0, 0.0, 1.00, 1.00),
+    "corridor": (9, 0.0, 0.0, 1.00, 1.00),
+}
+FAST_ROADS = {"trunk", "trunk_link", "motorway", "motorway_link"}
+
+YES = {"yes", "designated", "permissive", "official"}
+NO = {"no", "private", "use_sidepath", "dismount"}
+LANE_VALUES = {"lane", "track", "opposite_lane", "opposite_track"}
+SLOW_SURFACES = {"sett": 1.45, "cobblestone": 1.6, "unhewn_cobblestone": 1.8,
+                 "paving_stones": 1.1, "gravel": 1.35, "fine_gravel": 1.15,
+                 "unpaved": 1.35, "ground": 1.4, "dirt": 1.4, "grass": 1.8,
+                 "sand": 2.0, "mud": 2.0, "compacted": 1.1, "wood": 1.2}
+WALK_KMH = 4.5
+STEPS_KMH = 2.0
+SIDEPATH_STRESS = 2.5   # carriageway next to a separately mapped cycle track
+
+F_RIDE_FWD, F_RIDE_BWD, F_WALK, F_ROAD, F_TRAM, F_MOVABLE, F_STEPS = 1, 2, 4, 8, 16, 32, 64
+F_INFRA_FWD, F_INFRA_BWD, F_EBIKE_FWD, F_EBIKE_BWD, F_SIDEPATH, F_PAVEMENT = (
+    128, 256, 512, 1024, 2048, 4096)
+
+
+def _speed(v):
+    try:
+        s = v.split(";")[0].strip()
+        if s.endswith("mph"):
+            return float(s[:-3]) * 1.609
+        return float(s)
+    except (ValueError, AttributeError):
+        return None
+
+
+def bike_infra(tags, hw, oneway):
+    """Which riding directions have bicycle infrastructure: (fwd, bwd, sidepath)."""
+    if hw == "cycleway":
+        return True, True, False
+    if hw in ("path", "footway", "pedestrian", "bridleway") and tags.get("bicycle") == "designated":
+        return True, True, False
+    g = lambda k: tags.get(k, "")
+    both = g("cycleway:both") or g("cycleway")
+    right, left = g("cycleway:right") or both, g("cycleway:left") or both
+    sidepath = "separate" in (right, left, both) or tags.get("bicycle") == "use_sidepath"
+    is_oneway = oneway in ("yes", "1", "true", "-1")
+    fwd = bwd = False
+    if is_oneway:
+        # any lane on a one-way street runs with traffic, unless marked contraflow
+        if right in LANE_VALUES - {"opposite_lane", "opposite_track"} or \
+           left in LANE_VALUES - {"opposite_lane", "opposite_track"}:
+            if g("cycleway:left:oneway") == "-1" or g("cycleway:right:oneway") == "-1":
+                bwd = True
+            else:
+                fwd = True
+        if "opposite_lane" in (right, left, both) or "opposite_track" in (right, left, both):
+            bwd = True
+        if oneway == "-1":
+            fwd, bwd = bwd, fwd
+    else:
+        # right-hand traffic: right side serves forward, left side backward
+        fwd = right in LANE_VALUES
+        bwd = left in LANE_VALUES
+        if g("cycleway:right:oneway") == "no" and fwd:
+            bwd = True
+        if g("cycleway:left:oneway") == "no" and bwd:
+            fwd = True
+    return fwd, bwd, sidepath
+
+
+def classify(tags):
+    """Return edge properties for a way, or None if it is not usable."""
+    hw = tags.get("highway")
+    if not hw or tags.get("area") == "yes" or hw in ("construction", "proposed"):
+        return None
+    access = tags.get("access", "")
+    bicycle = tags.get("bicycle", "")
+    foot = tags.get("foot", "")
+
+    ride_ok = walk_ok = ebike_ok = True
+    if hw in ROAD_CLASSES:
+        cls, kmh, ekmh, stress, lanes_default = ROAD_CLASSES[hw]
+        estress = stress
+        road = True
+    elif hw in PATH_CLASSES:
+        cls, kmh, ekmh, stress, estress = PATH_CLASSES[hw]
+        lanes_default = 1
+        road = False
+        if hw in ("footway", "pedestrian", "path", "bridleway", "corridor", "steps"):
+            # 24.1/24.2: cyclists ride on cycle paths, not on footways,
+            # unless the path is signed for bicycles.
+            ride_ok = bicycle in YES
+            if hw == "path" and bicycle == "" and tags.get("segregated") in ("yes", "no"):
+                ride_ok = True
+            # 24.21: СИМ may use pavements, footways and pedestrian zones
+            ebike_ok = hw not in ("steps", "corridor")
+    elif hw in FAST_ROADS:
+        if bicycle not in YES:
+            return None
+        cls, kmh, ekmh, stress, lanes_default = 0, 14.0, 20.0, 1.8, 2
+        estress = stress
+        road = True
+        walk_ok = foot in YES
+    else:
+        return None
+
+    if access in NO and bicycle not in YES and foot not in YES:
+        return None
+    if access in NO:
+        ride_ok = ride_ok and bicycle in YES
+        ebike_ok = ebike_ok and bicycle in YES
+        walk_ok = walk_ok and foot in YES
+    if bicycle in NO:
+        ride_ok = ebike_ok = False
+    if foot == "no":
+        walk_ok = False
+        if not road and hw != "cycleway":
+            ebike_ok = ebike_ok and bicycle in YES  # pavement riding needs pedestrian space
+    if hw == "cycleway" and foot in NO:
+        walk_ok = False
+    if kmh == 0:
+        ride_ok = False
+    if ekmh == 0:
+        ebike_ok = False
+    # 24.2.1: СИМ on the carriageway only where the limit is 60 km/h or less
+    maxspeed = _speed(tags.get("maxspeed", ""))
+    if road and maxspeed is not None and maxspeed > 60:
+        ebike_ok = False
+    if not (ride_ok or walk_ok or ebike_ok):
+        return None
+
+    oneway = tags.get("oneway", "no")
+    if tags.get("junction") in ("roundabout", "circular") and oneway == "no":
+        oneway = "yes"
+    infra_f, infra_b, sidepath = bike_infra(tags, hw, oneway)
+    if road and sidepath:
+        # 24.2: with a cycle track alongside, the carriageway is not for bikes
+        stress *= SIDEPATH_STRESS
+        estress *= SIDEPATH_STRESS
+    if road and tags.get("sidewalk", "") in ("both", "left", "right", "yes", "separate"):
+        estress *= 1.3  # 24.21: an СИМ should use the pavement here
+
+    mult = SLOW_SURFACES.get(tags.get("surface", ""), 1.0)
+    if tags.get("smoothness") in ("bad", "very_bad", "horrible"):
+        mult *= 1.3
+
+    # one-way rules apply on the carriageway; on footways an СИМ rides both ways
+    contraflow = tags.get("oneway:bicycle", "") == "no" or infra_b and oneway in ("yes", "1", "true") \
+        or infra_f and oneway == "-1"
+    fwd = bwd = ride_ok
+    efwd = ebwd = ebike_ok
+    if not contraflow:
+        if oneway in ("yes", "1", "true"):
+            bwd = ebwd = False
+        elif oneway == "-1":
+            fwd = efwd = False
+
+    lanes_f, lanes_b = lanes_per_direction(tags, oneway, lanes_default)
+
+    flags = 0
+    for cond, bit in ((fwd, F_RIDE_FWD), (bwd, F_RIDE_BWD), (walk_ok, F_WALK), (road, F_ROAD),
+                      (efwd, F_EBIKE_FWD), (ebwd, F_EBIKE_BWD),
+                      (infra_f, F_INFRA_FWD), (infra_b, F_INFRA_BWD),
+                      (road and sidepath, F_SIDEPATH),
+                      (not road and ebike_ok and not ride_ok, F_PAVEMENT),
+                      ("tram" in tags.get("embedded_rails", ""), F_TRAM),
+                      (tags.get("bridge") == "movable" or "bridge:movable" in tags, F_MOVABLE),
+                      (hw == "steps", F_STEPS)):
+        if cond:
+            flags |= bit
+
+    return {
+        "cls": cls,
+        "ride_kmh": kmh / mult if kmh else 0.0,
+        "ebike_kmh": ekmh / (1 + (mult - 1) * 0.7) if ekmh else 0.0,  # motor helps on rough surfaces
+        "stress": stress,
+        "estress": estress,
+        "walk_kmh": STEPS_KMH if hw == "steps" else WALK_KMH,
+        "flags": flags,
+        "lanes_f": lanes_f,
+        "lanes_b": lanes_b,
+        "name": tags.get("name", "") or tags.get("ref", ""),
+    }
+
+
+def _int(v):
+    try:
+        return max(1, int(float(v.split(";")[0])))
+    except (ValueError, AttributeError):
+        return None
+
+
+def lanes_per_direction(tags, oneway, default):
+    lf, lb = _int(tags.get("lanes:forward")), _int(tags.get("lanes:backward"))
+    total = _int(tags.get("lanes"))
+    if oneway in ("yes", "1", "true", "-1"):
+        n = total or default
+        return n, n  # only the riding direction matters on a one-way road
+    if lf is None and lb is None and total is not None:
+        lf = (total + 1) // 2
+        lb = max(1, total // 2)
+    return lf or default, lb or default
+
+
+# ---------------------------------------------------------------- geometry
+
+R = 6371008.8
+
+
+def dist(lon1, lat1, lon2, lat2):
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp, dl = p2 - p1, math.radians(lon2 - lon1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * R * math.asin(math.sqrt(a))
+
+
+def bearing(lon1, lat1, lon2, lat2):
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dl = math.radians(lon2 - lon1)
+    y = math.sin(dl) * math.cos(p2)
+    x = math.cos(p1) * math.sin(p2) - math.sin(p1) * math.cos(p2) * math.cos(dl)
+    return (math.degrees(math.atan2(y, x)) + 360) % 360
+
+
+def end_bearings(pts, look=15.0):
+    """Bearing leaving the first point and arriving at the last point,
+    measured over ~look metres so tiny kinks at junctions don't matter."""
+    acc, j = 0.0, 1
+    while j < len(pts) - 1:
+        acc += dist(*pts[j - 1], *pts[j])
+        if acc >= look:
+            break
+        j += 1
+    b_start = bearing(*pts[0], *pts[j])
+    acc, k = 0.0, len(pts) - 2
+    while k > 0:
+        acc += dist(*pts[k + 1], *pts[k])
+        if acc >= look:
+            break
+        k -= 1
+    b_end = bearing(*pts[k], *pts[-1])
+    return b_start, b_end
+
+
+def point_in_poly(lon, lat, rings):
+    inside = False
+    for ring in rings:
+        n = len(ring)
+        for i in range(n):
+            x1, y1 = ring[i]
+            x2, y2 = ring[(i + 1) % n]
+            if (y1 > lat) != (y2 > lat):
+                x = x1 + (lat - y1) * (x2 - x1) / (y2 - y1)
+                if lon < x:
+                    inside = not inside
+    return inside
+
+
+def load_zones(path):
+    if not path:
+        return []
+    try:
+        with open(path, encoding="utf-8") as f:
+            gj = json.load(f)
+    except FileNotFoundError:
+        return []
+    polys = []
+    for feat in gj.get("features", []):
+        g = feat.get("geometry") or {}
+        if g.get("type") == "Polygon":
+            polys.append(g["coordinates"])
+        elif g.get("type") == "MultiPolygon":
+            polys.extend(g["coordinates"])
+    return polys
+
+
+# ---------------------------------------------------------------- reading
+
+class Collector(osmium.SimpleHandler):
+    def __init__(self):
+        super().__init__()
+        self.ways = []          # (props, [(node_id, lon, lat), ...])
+        self.trams = []         # [(lon, lat), ...] per tram way
+
+    def way(self, w):
+        tags = {t.k: t.v for t in w.tags}
+        if tags.get("railway") == "tram":
+            try:
+                self.trams.append([(n.lon, n.lat) for n in w.nodes])
+            except osmium.InvalidLocationError:
+                pass
+            return
+        props = classify(tags)
+        if props is None:
+            return
+        try:
+            nodes = [(n.ref, n.lon, n.lat) for n in w.nodes]
+        except osmium.InvalidLocationError:
+            nodes = [(n.ref, n.lon, n.lat) for n in w.nodes if n.location.valid()]
+        if len(nodes) >= 2:
+            self.ways.append((props, nodes))
+
+
+def tram_index(trams, cell=0.0002):
+    """Grid of points sampled every ~8 m along tram tracks."""
+    grid = set()
+    for line in trams:
+        for (x1, y1), (x2, y2) in zip(line, line[1:]):
+            d = dist(x1, y1, x2, y2)
+            steps = max(1, int(d / 8))
+            for s in range(steps + 1):
+                t = s / steps
+                grid.add((int((x1 + (x2 - x1) * t) / cell), int((y1 + (y2 - y1) * t) / (cell / 2))))
+    return grid, cell
+
+
+def near_tram(pts, grid, cell):
+    """True if most of the edge runs within ~12 m of a tram track."""
+    if not grid:
+        return False
+    hits = total = 0
+    for x, y in pts:
+        total += 1
+        gx, gy = int(x / cell), int(y / (cell / 2))
+        if any((gx + dx, gy + dy) in grid for dx in (-1, 0, 1) for dy in (-1, 0, 1)):
+            hits += 1
+    return total > 0 and hits / total >= 0.6
+
+
+# ---------------------------------------------------------------- building
+
+def build(src, zones_path=None):
+    t0 = time.time()
+    c = Collector()
+    c.apply_file(src, locations=True, idx="flex_mem")
+    print(f"read {len(c.ways)} ways, {len(c.trams)} tram ways in {time.time()-t0:.1f}s",
+          file=sys.stderr)
+
+    use = defaultdict(int)
+    for _, nodes in c.ways:
+        for i, (nid, _, _) in enumerate(nodes):
+            use[nid] += 2 if i in (0, len(nodes) - 1) else 1
+
+    node_index, node_lon, node_lat = {}, [], []
+
+    def nidx(nid, lon, lat):
+        k = node_index.get(nid)
+        if k is None:
+            k = node_index[nid] = len(node_lon)
+            node_lon.append(lon)
+            node_lat.append(lat)
+        return k
+
+    grid, cell = tram_index(c.trams)
+    names, name_ix = [], {}
+    E = defaultdict(list)
+
+    for props, nodes in c.ways:
+        start = 0
+        for i in range(1, len(nodes)):
+            if i == len(nodes) - 1 or use[nodes[i][0]] > 1:
+                seg = nodes[start:i + 1]
+                start = i
+                pts = [(lon, lat) for _, lon, lat in seg]
+                length = sum(dist(*pts[j], *pts[j + 1]) for j in range(len(pts) - 1))
+                if length < 0.01:
+                    continue
+                a = nidx(*seg[0])
+                b = nidx(*seg[-1])
+                bs, be = end_bearings(pts)
+                flags = props["flags"]
+                if flags & F_ROAD and near_tram(pts[:: max(1, len(pts) // 8)] + [pts[-1]], grid, cell):
+                    flags |= F_TRAM
+                nm = props["name"]
+                if nm not in name_ix:
+                    name_ix[nm] = len(names)
+                    names.append(nm)
+                kmh, ekmh = props["ride_kmh"], props["ebike_kmh"]
+                E["a"].append(a)
+                E["b"].append(b)
+                E["len"].append(round(length * 10))                                # decimetres
+                E["tb"].append(round(length / (kmh / 3.6) * 10) if kmh else 0)     # bike, ds
+                E["te"].append(round(length / (ekmh / 3.6) * 10) if ekmh else 0)   # e-bike, ds
+                E["sb"].append(round(props["stress"] * 100))
+                E["se"].append(round(props["estress"] * 100))
+                E["wt"].append(round(length / (props["walk_kmh"] / 3.6) * 10))
+                E["cls"].append(props["cls"])
+                E["fl"].append(flags)
+                E["lf"].append(props["lanes_f"])
+                E["lb"].append(props["lanes_b"])
+                E["bs"].append(round(bs))
+                E["be"].append(round(be))
+                E["nm"].append(name_ix[nm])
+                interior = pts[1:-1]
+                geo, px, py = [], round(pts[0][0] * 1e6), round(pts[0][1] * 1e6)
+                for x, y in interior:
+                    ix, iy = round(x * 1e6), round(y * 1e6)
+                    geo += [ix - px, iy - py]
+                    px, py = ix, iy
+                E["geo"].append(geo)
+
+    zones = load_zones(zones_path)
+    node_flags = [0] * len(node_lon)
+    if zones:
+        for i, (x, y) in enumerate(zip(node_lon, node_lat)):
+            if any(point_in_poly(x, y, rings) for rings in zones):
+                node_flags[i] = 1
+
+    out = {
+        "version": 2,
+        "built": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "names": names,
+        "nodes": {
+            "lon": [round(x * 1e6) for x in node_lon],
+            "lat": [round(y * 1e6) for y in node_lat],
+            "zone": node_flags,
+        },
+        "edges": dict(E),
+    }
+    print(f"graph: {len(node_lon)} nodes, {len(E['a'])} edges, "
+          f"{sum(node_flags)} nodes in bike zones, {time.time()-t0:.1f}s", file=sys.stderr)
+    return out
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("input")
+    ap.add_argument("output")
+    ap.add_argument("--zones", default=None, help="GeoJSON polygons of bicycle zones (sign 5.39)")
+    args = ap.parse_args()
+    data = build(args.input, args.zones)
+    with open(args.output, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
+
+
+if __name__ == "__main__":
+    main()

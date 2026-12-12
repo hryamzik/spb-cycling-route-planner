@@ -1,0 +1,5 @@
+*.osm.pbf
+site/data/
+test/out/
+node_modules/
+.spb-bike-repo.tgz

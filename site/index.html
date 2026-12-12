@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Saint-Petersburg cycling — веломаршруты по ПДД 2027</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.css">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div id="map"></div>
+
+  <aside id="panel">
+    <header>
+      <h1>Saint-Petersburg cycling</h1>
+      <p class="sub">Велосипедные маршруты по Санкт-Петербургу без поворотов налево</p>
+    </header>
+
+    <p id="hint" class="hint">Кликните по карте: первая точка — старт, вторая — финиш. Маркеры можно перетаскивать.</p>
+
+    <fieldset>
+      <legend>Транспорт</legend>
+      <div class="seg">
+        <label><input type="radio" name="profile" value="bike" checked><span>🚲 Велосипед</span></label>
+        <label><input type="radio" name="profile" value="ebike"><span>⚡ Электровелосипед</span></label>
+      </div>
+      <p class="small" id="profileNote">Едет по велодорожкам, велополосам и правому краю проезжей части. По тротуарам — пешком.</p>
+    </fieldset>
+
+    <fieldset>
+      <legend>Правила</legend>
+      <label><input type="radio" name="rules" value="y2027" checked> ПДД с 1 марта 2027 — налево нельзя нигде</label>
+      <label><input type="radio" name="rules" value="legacy"> Действующие ПДД — нельзя на трамвайных и многополосных</label>
+      <label><input type="radio" name="rules" value="none"> Без ограничений</label>
+    </fieldset>
+
+    <fieldset>
+      <legend>Настройки</legend>
+      <label><input type="checkbox" id="compare" checked> Показать для сравнения маршрут по действующим правилам</label>
+      <label><input type="checkbox" id="bridges"> Объезжать разводные мосты (ночь, апрель–ноябрь)</label>
+      <label><input type="checkbox" id="paths"> Считать велодорожки вне проезжей части «не дорогой»</label>
+      <label><input type="checkbox" id="showInfra" checked> Показать велодорожки и велополосы</label>
+      <label class="range">Велоинфраструктура вместо потока машин
+        <input type="range" id="infraPref" min="1" max="3" step="0.1" value="1.5"><output id="infraPrefOut">×1.5</output>
+      </label>
+      <label class="range">Спешиться и перейти, «цена» в секундах
+        <input type="range" id="dismount" min="0" max="300" step="5" value="25"><output id="dismountOut">25</output>
+      </label>
+    </fieldset>
+
+    <div class="legend small">
+      <span><i style="background:#1f6feb"></i>едем</span>
+      <span><i style="background:repeating-linear-gradient(90deg,#e8590c 0 5px,transparent 5px 9px)"></i>пешком</span>
+      <span><i style="background:#2da44e"></i>велодорожка</span>
+      <span><i style="background:repeating-linear-gradient(90deg,#2da44e 0 6px,transparent 6px 9px)"></i>велополоса</span>
+      <span><i style="background:#8a8f98"></i>по действующим ПДД</span>
+    </div>
+
+    <section id="result" hidden>
+      <div class="row main">
+        <span class="swatch ride"></span>
+        <div>
+          <div id="rTitle" class="title"></div>
+          <div id="rStats" class="stats"></div>
+        </div>
+      </div>
+      <div class="row cmp" id="cmpRow" hidden>
+        <span class="swatch cmp"></span>
+        <div>
+          <div class="title">Действующие ПДД</div>
+          <div id="cStats" class="stats"></div>
+        </div>
+      </div>
+      <p id="delta" class="delta"></p>
+    </section>
+
+    <p id="status" class="status">Загрузка графа дорог…</p>
+
+    <details>
+      <summary>Что учитывается</summary>
+      <ul>
+        <li><b>п. 24.8</b> в редакции постановления Правительства РФ <a href="http://publication.pravo.gov.ru/document/0001202611300047" target="_blank" rel="noopener">№ 1622 от 28.11.2026</a> (вступает в силу 1 марта 2027): велосипедистам запрещено поворачивать налево и разворачиваться на дорогах, кроме велосипедных зон.</li>
+        <li>Чтобы повернуть налево, маршрут либо объезжает квартал тремя правыми поворотами, либо предлагает спешиться и перейти пешком (оранжевый пунктир) — что выйдет быстрее.</li>
+        <li><b>п. 24.6¹</b>: проезжую часть пересекают по велопереезду, иначе — спешившись. Пешеходные дорожки и тротуары в маршруте проходятся пешком.</li>
+        <li><b>Электровелосипед</b> с педальным ассистом до 0,25 кВт и 25 км/ч по новым ПДД — средство индивидуальной мобильности (п. 1.2). Ему можно ехать по тротуарам и пешеходным зонам, где нет велодорожки (п. 24.21), а по проезжей части — только где ограничение не выше 60 км/ч. Запрет левых поворотов (п. 24.8) действует так же. Мотор мощнее 0,25 кВт — это уже мопед, такой режим здесь не поддерживается.</li>
+        <li><b>Велодорожки и велополосы</b> берутся из OSM с учетом стороны дороги: полоса справа работает только в своем направлении. Если вдоль дороги есть отдельная велодорожка (<code>cycleway=separate</code>), ехать по проезжей части маршрут почти не будет (п. 24.2). Ползунок усиливает предпочтение: чем загруженнее улица без велополосы, тем сильнее он ее штрафует.</li>
+        <li>Односторонние улицы, тротуары, брусчатка и загруженные проспекты учитываются по данным OpenStreetMap.</li>
+        <li>Велосипедных зон (знак 5.39) в OSM почти нет — их можно добавить в <code>data/bike_zones.geojson</code>.</li>
+      </ul>
+      <p class="small">Это прототип, а не юридическая консультация. Повороты определяются по геометрии улиц и могут ошибаться на сложных перекрестках.</p>
+    </details>
+
+    <footer class="small">Данные © участники <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> · <span id="built"></span></footer>
+  </aside>
+
+  <script src="https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,53 @@
+// Routing runs here so the map stays responsive while the graph loads.
+import { Graph, RULES } from './router.js';
+
+let graph = null;
+
+async function load(url) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`Не удалось загрузить граф (${res.status})`);
+  const total = Number(res.headers.get('content-length')) || 0;
+  const reader = res.body.getReader();
+  const chunks = [];
+  let got = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value); got += value.length;
+    if (chunks.length % 20 === 0) postMessage({ type: 'progress', got, total });
+  }
+  const text = new TextDecoder().decode(await new Blob(chunks).arrayBuffer());
+  graph = new Graph(JSON.parse(text));
+  postMessage({ type: 'ready', nodes: graph.N, edges: graph.M, built: graph.built });
+}
+
+function run(from, to, options) {
+  graph.setProfile(options.profile || 'bike'); // snapping prefers places this vehicle can ride from
+  const s = graph.nearest(from[0], from[1]);
+  const t = graph.nearest(to[0], to[1]);
+  if (s < 0 || t < 0) return { error: 'Точка слишком далеко от дорог' };
+  const t0 = performance.now();
+  const res = graph.route(s, t, options);
+  const ms = performance.now() - t0;
+  if (!res) return { error: 'Маршрут не найден' };
+  const pts = res.stats.points.map((p) => ({ type: p.type, coord: [graph.lon[p.node], graph.lat[p.node]] }));
+  return { geojson: graph.toGeoJSON(res, { rules: options.rules }), stats: { ...res.stats, points: pts, ms } };
+}
+
+onmessage = async (ev) => {
+  const m = ev.data;
+  try {
+    if (m.type === 'load') await load(m.url);
+    else if (m.type === 'infra') postMessage({ type: 'infra', geojson: graph.infraGeoJSON() });
+    else if (m.type === 'route') {
+      const main = run(m.from, m.to, m.options);
+      let compare = null;
+      if (m.compareWith) compare = run(m.from, m.to, { ...m.options, rules: m.compareWith });
+      postMessage({ type: 'route', id: m.id, main, compare });
+    }
+  } catch (err) {
+    postMessage({ type: 'error', message: String(err.message || err) });
+  }
+};
+
+export const rulesList = Object.values(RULES);

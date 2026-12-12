@@ -1,0 +1,78 @@
+name: Build graph and deploy
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 3 * * 1"   # every Monday: fresh OpenStreetMap data
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+env:
+  # Saint Petersburg incl. Kronstadt, Peterhof, Pushkin, Kolpino, Sestroretsk
+  BBOX: "29.40,59.62,30.80,60.25"
+  EXTRACT_URL: https://download.geofabrik.de/russia/northwestern-fed-district-latest.osm.pbf
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q osmium-tool
+          pip install osmium
+
+      - name: Test router on synthetic data
+        run: |
+          mkdir -p test/out
+          python test/make_fixture.py test/out/fixture.osm
+          python scripts/build_graph.py test/out/fixture.osm test/out/graph.json
+          node test/router.test.mjs test/out/graph.json
+
+      - name: Download and clip OpenStreetMap data
+        run: |
+          curl -fsSL -o region.osm.pbf "$EXTRACT_URL"
+          osmium extract -b "$BBOX" region.osm.pbf -o city.osm.pbf --overwrite
+          osmium tags-filter city.osm.pbf w/highway w/railway=tram -o roads.osm.pbf --overwrite
+          ls -lh *.osm.pbf
+
+      - name: Build routing graph
+        run: |
+          mkdir -p site/data
+          python scripts/build_graph.py roads.osm.pbf site/data/graph.json --zones data/bike_zones.geojson
+          ls -lh site/data
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
