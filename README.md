@@ -17,8 +17,8 @@ Everything runs on GitHub Pages. Routes are calculated in the browser, with no s
 ```
 GitHub Action (weekly)                         Browser
 ──────────────────────                         ───────
-Geofabrik NW-Russia extract                    MapLibre map (OpenFreeMap tiles)
- → osmium: clip to SPb, keep highways+trams    Web Worker loads data/graph.json
+BBBike SPb extract (Geofabrik fallback,       MapLibre map (OpenFreeMap tiles)
+  cached weekly) → clip to SPb bbox            Web Worker loads data/graph.json
  → scripts/build_graph.py → graph.json   ───▶  router.js: edge-based A*
  → deploy site/ to Pages
 ```
@@ -107,8 +107,9 @@ only rebuilds what changed.
 | `make clean` / `make distclean` | remove the graph / also the venv and OSM data |
 
 Override any of `PORT`, `BBOX`, `OSM_URL` or `PYTHON`, e.g. `make run PORT=9000`.
-Locally the data comes from the weekly BBBike St Petersburg extract. CI uses the Geofabrik
-north-west Russia extract, clipped with `osmium`.
+Locally and in CI the data comes from the weekly BBBike St Petersburg extract. CI falls back
+to Geofabrik's north-west Russia extract if BBBike is unreachable, and then to last week's
+cached copy, so one failed download doesn't break the deploy.
 
 ## Known limits / ideas
 

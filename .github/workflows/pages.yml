@@ -19,7 +19,11 @@ concurrency:
 env:
   # Saint Petersburg incl. Kronstadt, Peterhof, Pushkin, Kolpino, Sestroretsk
   BBOX: "29.40,59.62,30.80,60.25"
-  EXTRACT_URL: https://download.geofabrik.de/russia/northwestern-fed-district-latest.osm.pbf
+  OSM_FILE: data/osm/spb.osm.pbf
+  # Tried in order. BBBike's city extract is small (~50 MB); Geofabrik's region is the fallback.
+  OSM_URLS: >-
+    https://download.bbbike.org/osm/bbbike/SanktPetersburg/SanktPetersburg.osm.pbf
+    https://download.geofabrik.de/russia/northwestern-fed-district-latest.osm.pbf
 
 jobs:
   build:
@@ -35,11 +39,8 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Install tools
-        run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q osmium-tool
-          pip install -r requirements.txt
+      - name: Install Python dependencies
+        run: pip install -r requirements.txt
 
       - name: Test router on synthetic data
         run: |
@@ -48,17 +49,57 @@ jobs:
           python scripts/build_graph.py test/out/fixture.osm test/out/graph.json
           node test/router.test.mjs test/out/graph.json
 
-      - name: Download and clip OpenStreetMap data
+      - name: Week number for the data cache
+        id: week
+        run: echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+
+      # Reuse this week's download if there is one; otherwise restore the newest
+      # older copy so a failed download can still fall back to it.
+      - name: Restore cached OpenStreetMap data
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.OSM_FILE }}
+          key: osm-${{ steps.week.outputs.week }}
+          restore-keys: osm-
+
+      - name: Download OpenStreetMap data
+        id: download
+        if: steps.cache.outputs.cache-hit != 'true'
         run: |
-          curl -fsSL -o region.osm.pbf "$EXTRACT_URL"
-          osmium extract -b "$BBOX" region.osm.pbf -o city.osm.pbf --overwrite
-          osmium tags-filter city.osm.pbf w/highway w/railway=tram -o roads.osm.pbf --overwrite
-          ls -lh *.osm.pbf
+          mkdir -p "$(dirname "$OSM_FILE")"
+          for url in $OSM_URLS; do
+            echo "Trying $url"
+            if curl -fL --retry 3 --retry-all-errors --connect-timeout 30 --max-time 1200 \
+                 -o "$OSM_FILE.part" "$url" \
+               && [ "$(stat -c %s "$OSM_FILE.part")" -gt 10000000 ]; then
+              mv "$OSM_FILE.part" "$OSM_FILE"
+              echo "fresh=true" >> "$GITHUB_OUTPUT"
+              ls -lh "$OSM_FILE"
+              exit 0
+            fi
+            echo "::warning::Download failed: $url"
+          done
+          rm -f "$OSM_FILE.part"
+          if [ -f "$OSM_FILE" ]; then
+            echo "::warning::All downloads failed; using the cached extract from an earlier week."
+          else
+            echo "::error::Could not download OpenStreetMap data from any source and there is no cached copy."
+            exit 1
+          fi
+
+      - name: Save OpenStreetMap data to cache
+        if: steps.download.outputs.fresh == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.OSM_FILE }}
+          key: osm-${{ steps.week.outputs.week }}
 
       - name: Build routing graph
         run: |
           mkdir -p site/data
-          python scripts/build_graph.py roads.osm.pbf site/data/graph.json --zones data/bike_zones.geojson
+          python scripts/build_graph.py "$OSM_FILE" site/data/graph.json \
+            --zones data/bike_zones.geojson --bbox "$BBOX"
           ls -lh site/data
 
       - uses: actions/configure-pages@v5
