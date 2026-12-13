@@ -2,6 +2,8 @@
 
 Bike and e-bike routes in St Petersburg without left turns.
 
+**Open the map: <https://hryamzik.github.io/spb-cycling-route-planner/>**
+
 A static web map that plans bicycle routes under the traffic rules that take effect
 on **1 March 2027** (Government decree No. 1622 of 28.11.2026). The new paragraph 24.8 of the rules says:
 
