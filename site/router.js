@@ -66,7 +66,7 @@ const RIDE = 0, WALK = 1;
 const SAME_STREET_MAX_BEND = 30; // degrees
 // a square's name wraps round its corners: following it is not following a street
 const SQUARE_RE = /(^|\s)(площадь|пл\.)(\s|$)/i;
-const BEARING_FROM_M = 20, BEARING_REACH_M = 50; // a road's direction at a junction: between these distances along it
+const BEARING_FROM_M = 25, BEARING_REACH_M = 80; // a road's direction at a junction: between these distances along it
 const CONNECTOR_MAX_M = 60;      // edges shorter than this between junctions are connectors
 const SHORT_MAX_M = 30;          // edges shorter than this can make up a tiny loop (reversal check)
 const CHAIN_MAX = 6, CHAIN_MAX_M = 100; // a run of connectors is judged as one manoeuvre up to this
@@ -221,13 +221,25 @@ export class Graph {
       if (this.outStart[v + 1] - this.outStart[v] === 2) {
         nxt = this.out[this.outStart[v]] === (cur ^ 1) ? this.out[this.outStart[v] + 1] : this.out[this.outStart[v]];
       } else {
-        const nmCur = this.names[this.nm[cur >> 1]];
-        let best = 999;
-        if (nmCur && !SQUARE_RE.test(nmCur)) for (let k = this.outStart[v]; k < this.outStart[v + 1]; k++) {
+        // only one way on for the same kind of way (road → road, path → path): follow it,
+        // whatever pavements join here; otherwise follow the same (non-square) street
+        const isRoad = (this.fl[cur >> 1] & F.ROAD) !== 0;
+        let only = -1, count = 0;
+        for (let k = this.outStart[v]; k < this.outStart[v + 1]; k++) {
           const d = this.out[k];
-          if (d === (cur ^ 1) || this.nm[d >> 1] !== this.nm[cur >> 1]) continue;
-          const a = Math.abs(((this.startBearing(d) - this.endBearing(cur) + 540) % 360) - 180);
-          if (a < 30 && a < best) { best = a; nxt = d; }
+          if (d === (cur ^ 1) || ((this.fl[d >> 1] & F.ROAD) !== 0) !== isRoad) continue;
+          count++; only = d;
+        }
+        if (count === 1) nxt = only;
+        else {
+          const nmCur = this.names[this.nm[cur >> 1]];
+          let best = 999;
+          if (nmCur && !SQUARE_RE.test(nmCur)) for (let k = this.outStart[v]; k < this.outStart[v + 1]; k++) {
+            const d = this.out[k];
+            if (d === (cur ^ 1) || this.nm[d >> 1] !== this.nm[cur >> 1]) continue;
+            const a = Math.abs(((this.startBearing(d) - this.endBearing(cur) + 540) % 360) - 180);
+            if (a < 30 && a < best) { best = a; nxt = d; }
+          }
         }
       }
       if (nxt < 0) break;

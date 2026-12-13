@@ -493,4 +493,20 @@ test('a branch that starts gently and then bends hard left is a left turn (Ст�
   assert.ok(G.route(G.snapAll(...ll(at(225, 75))), G.snapAll(...ll(at(340, 75, K))), { rules: RULES.none }));
 });
 
+test('a left fork whose road bends away 50 m on is a left turn (Биржевой мост → Зоологический переулок)', () => {
+  const rad = (d) => d * Math.PI / 180, at = (b, d, o = [0, 0]) => [o[0] + d * Math.sin(rad(b)), o[1] + d * Math.cos(rad(b))];
+  // from the bridge heading 46°: Зоологический leaves at 38° for 51 m, then bends to 357° at a node where
+  // two pavements also meet; Мытнинская leaves at 64°
+  const Zb = at(38, 51);
+  const pave = F.WALK | F.EBIKE_FWD | F.EBIKE_BWD | F.PAVEMENT;
+  const { graph: G, ll } = mini(
+    { A: at(226, 150), J: [0, 0], Zb, Z: at(357, 120, Zb), M: at(64, 150), P1: at(90, 30, Zb), P2: at(270, 30, Zb) },
+    [['A', 'J', 'Bridge', true], ['J', 'Zb', 'Zoo lane', true], ['Zb', 'Z', 'Zoo lane', true], ['J', 'M', 'Embankment', true],
+     ['Zb', 'P1', '', false, pave], ['Zb', 'P2', '', false, pave]]);
+  G.setProfile(PROFILES.bike);
+  assert.ok(G.turnAngle(0, 2) <= -25, `measured ${G.turnAngle(0, 2)}°`);
+  assert.equal(G.route(G.snapAll(...ll(at(226, 75))), G.snapAll(...ll(at(357, 80, Zb))), { rules: RULES.y2027 }), null);
+  assert.ok(G.route(G.snapAll(...ll(at(226, 75))), G.snapAll(...ll(at(64, 100))), { rules: RULES.y2027 }), 'the right fork stays open');
+});
+
 console.log(`\n${pass} tests passed`);
