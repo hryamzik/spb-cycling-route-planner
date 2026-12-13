@@ -68,6 +68,16 @@ const RIDE = 0, WALK = 1;
 const SAME_STREET_MAX_BEND = 30; // degrees
 const LIGHT_CLUSTER_M = 40;      // traffic lights closer than this along the route count as one
 // a square's name wraps round its corners: following it is not following a street
+// a right-only lane whose right-most way on bends less than this is a fork: only that way is allowed
+const LANE_FORK_MAX_DEG = 30;
+// detour classes for the reachability map (ratio of the distance with the rules to the distance without)
+export const REACH_CLASSES = [
+  { max: 1.25, label: 'почти без крюка' },
+  { max: 2, label: 'до ×2' },
+  { max: 3, label: '×2–3' },
+  { max: 1e9, label: 'больше ×3' },
+  { max: Infinity, label: 'не доехать' },
+];
 const SQUARE_RE = /(^|\s)(площадь|пл\.)(\s|$)/i;
 const BEARING_FROM_M = 25, BEARING_REACH_M = 80; // a road's direction at a junction: between these distances along it
 const CONNECTOR_MAX_M = 60;      // edges shorter than this between junctions are connectors
@@ -104,6 +114,7 @@ export class Graph {
     this.bs = Int16Array.from(e.bs);
     this.be = Int16Array.from(e.be);
     this.nm = Int32Array.from(e.nm);
+    this.cls = e.cls ? Uint8Array.from(e.cls) : null; // road class (1 primary … 5 service, 7 cycleway, 9 footway)
     this.geo = e.geo;
 
     // CSR adjacency of directed edges leaving each node (de = 2*edge + dir)
@@ -441,24 +452,28 @@ export class Graph {
     if (junction && ang < -o.leftAngleTurn && ang >= -o.leftAngle && this._straightestAt(din, v) !== dout)
       ang = -o.leftAngle - 1;
     // Lane arrows: where the right-hand lane of this approach may only turn right, a cyclist at
-    // the right edge can only go the way it goes: the right-most way on (± 20°). Anything else
-    // means crossing lanes to the left.
+    // the right edge can only go the way it goes: the right-most way on. Anything else means
+    // crossing lanes to the left. At a real right turn (≥ 30°) a way within 20° of it counts too;
+    // at a fork (a slip road peeling off at a shallow angle) the right lane is the slip road, so
+    // carrying straight on is not allowed.
     if (junction && o.laneArrows && o.rules !== RULES.none && !this.zone[v] &&
-        (this.fl[din >> 1] & (din & 1 ? F.RLANE_RIGHT_ONLY_BWD : F.RLANE_RIGHT_ONLY_FWD)) &&
-        this.turnAngle(din, dout) < this._rightmostAt(din, v, o) - 20) return -1;
+        (this.fl[din >> 1] & (din & 1 ? F.RLANE_RIGHT_ONLY_BWD : F.RLANE_RIGHT_ONLY_FWD))) {
+      const rm = this._rightmostAt(din, v, o);
+      if (rm.d >= 0 && dout !== rm.d && ((rm.a > 0 && rm.a < LANE_FORK_MAX_DEG) || this.turnAngle(din, dout) < rm.a - 20)) return -1;
+    }
     return this._judge(ang, din, dout, v, o);
   }
 
-  /** Angle of the right-most way on from din at v (roads and rideable ways, no U-turns). */
+  /** The right-most way on from din at v and its angle (roads and rideable ways, no U-turns). */
   _rightmostAt(din, v, o) {
-    let best = -999;
+    let best = -999, bestD = -1;
     for (let k = this.outStart[v]; k < this.outStart[v + 1]; k++) {
       const d = this.out[k];
       if (d === (din ^ 1) || !this.canRide(d) || !(this.fl[d >> 1] & F.ROAD)) continue;
       const a = this.turnAngle(din, d);
-      if (Math.abs(a) <= o.uturnAngle && a > best) best = a;
+      if (Math.abs(a) <= o.uturnAngle && a > best) { best = a; bestD = d; }
     }
-    return best;
+    return { d: bestD, a: best };
   }
 
   /** The straightest way on from din at v, over all roads and rideable ways (any vehicle). */
@@ -560,7 +575,8 @@ export class Graph {
     const dstOn = new Map(); // edge -> snapped finish points on it
     if (dstList) for (const t of dstList) { if (!dstOn.has(t.e)) dstOn.set(t.e, []); dstOn.get(t.e).push(t); }
     const startSnap = new Map(); // start state -> the snapped start point it came from
-    if ((!srcSnap && !(src >= 0)) || (!dstSnap && !(dst >= 0))) return null;
+    const explore = !!o.explore; // no target: reach everything, return distances per state
+    if ((!srcSnap && !(src >= 0)) || (!explore && !dstSnap && !(dst >= 0))) return null;
     this.setProfile(o.profile);
     if (!srcSnap && !dstSnap && src === dst) return { legs: [], stats: emptyStats() };
     const rideCost = this._rideCosts(o);
@@ -575,11 +591,24 @@ export class Graph {
     const via = new Map(); // state -> connector edges ridden just before it (judged as one manoeuvre)
     const done = new Uint8Array(S);
     const heap = new Heap();
-    const tl = dstSnap ? dstSnap.lon : this.lon[dst], ta = dstSnap ? dstSnap.lat : this.lat[dst];
-    const h = (node) => (haversine(this.lon[node], this.lat[node], tl, ta) / vmax) * 10; // ds
+    const tl = explore ? 0 : dstSnap ? dstSnap.lon : this.lon[dst], ta = explore ? 0 : dstSnap ? dstSnap.lat : this.lat[dst];
+    const h = explore ? () => 0 : (node) => (haversine(this.lon[node], this.lat[node], tl, ta) / vmax) * 10; // ds
+    const dm = explore ? new Float32Array(S).fill(Infinity) : null; // metres ridden/walked to the end of each state's edge
+    const edm = explore ? new Float32Array(this.M).fill(Infinity) : null; // shortest distance to the end of each edge
+    const far = explore && o.exploreLimitM && srcSnap ? o.exploreLimitM : 0; // explore only this far from the start
     const push = (s, cost, from, chain = null) => {
+      if (far) { const v = this.head(s >> 1); if (haversine(this.lon[v], this.lat[v], srcSnap.lon, srcSnap.lat) > far) return; }
       if (cost < g[s]) {
         g[s] = cost; prev[s] = from; heap.push(cost + h(this.head(s >> 1)), s);
+        if (dm) {
+          // every way found here is a legal one, so each edge keeps the shortest distance seen,
+          // including short pieces and connectors that are ridden as part of a chain
+          let L = from >= 0 ? dm[from] : 0;
+          if (chain) for (const d of chain) { L += this.len[d >> 1]; if (L < edm[d >> 1]) edm[d >> 1] = L; }
+          L += this.len[s >> 2];
+          if (L < edm[s >> 2]) edm[s >> 2] = L;
+          dm[s] = L;
+        }
         if (chain) via.set(s, chain); else via.delete(s);
       }
     };
@@ -709,6 +738,8 @@ export class Graph {
       }
     }
 
+    if (explore) return { g, dm, edm, popped };
+
     // ---- reconstruct
     let legs;
     if (dstSnap) {
@@ -741,6 +772,45 @@ export class Graph {
     const res = { legs, stats: this._stats(legs, o, popped) };
     res.from = s0 || srcSnap; res.to = bestT || dstSnap;
     return res;
+  }
+
+  /**
+   * How much longer the rules make every trip from one place: searches all streets once with the
+   * given rules and once with none, and compares the distance to each street. Returns lines
+   * grouped by class (detour ratio, or unreachable) within radiusM of the start, and totals.
+   */
+  reachMap(srcList, options = {}, radiusM = 5000) {
+    const lim = radiusM + 4000; // room for detours beyond the area shown
+    const ruled = this.route(srcList, null, { ...options, explore: true, exploreLimitM: lim });
+    const free = this.route(srcList, null, { ...options, rules: RULES.none, laneArrows: false, explore: true, exploreLimitM: lim });
+    if (!ruled || !free) return null;
+    const s0 = srcList[0];
+    const lines = REACH_CLASSES.map(() => []);
+    const tally = REACH_CLASSES.map(() => 0);
+    let total = 0;
+    for (let e = 0; e < this.M; e++) {
+      const f = free.edm[e];
+      if (!(f < Infinity) || !this._isStreet(e)) continue;
+      const a = this.a[e];
+      if (haversine(this.lon[a], this.lat[a], s0.lon, s0.lat) > radiusM) continue;
+      const r = ruled.edm[e];
+      const ratio = r < Infinity ? r / Math.max(f, 1) : Infinity;
+      let c = REACH_CLASSES.findIndex((x) => ratio <= x.max);
+      if (f < 150 && c > 0 && r < Infinity) c = Math.min(c, 1); // right next to the start ratios mean little
+      lines[c].push(this.coords(2 * e).map(([x, y]) => [Math.round(x * 1e5) / 1e5, Math.round(y * 1e5) / 1e5]));
+      tally[c] += this.len[e]; total += this.len[e];
+    }
+    return {
+      geojson: { type: 'FeatureCollection', features: lines.map((l, c) => ({ type: 'Feature', properties: { c }, geometry: { type: 'MultiLineString', coordinates: l } })) },
+      share: tally.map((t) => (total ? t / total : 0)),
+      totalM: total,
+    };
+  }
+
+  /** A street worth showing on the reachability map: not a driveway, courtyard or footpath. */
+  _isStreet(e) {
+    const c = this.cls ? this.cls[e] : (this.fl[e] & F.ROAD ? 4 : 9);
+    return c <= 4 || c === 7 || (c === 5 && this.names[this.nm[e]] !== '' && !!this.names[this.nm[e]]);
   }
 
   _expand(states, via) {

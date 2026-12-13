@@ -36,7 +36,7 @@ function run(from, to, options) {
   const t0 = performance.now();
   const res = graph.route(s, t, options);
   const ms = performance.now() - t0;
-  if (!res) return { error: 'Маршрут не найден' };
+  if (!res) return { error: 'Маршрут не найден', noRoute: true };
   // is the walking part unavoidable? (no route at all without dismounting)
   let walkForced = false;
   if (res.stats.walkM > 0) walkForced = !graph.route(s, t, { ...options, allowWalk: false, walkCrossings: false });
@@ -57,9 +57,27 @@ onmessage = async (ev) => {
       const main = run(m.from, m.to, m.options);
       let compare = null;
       // the unrestricted route: what a rider would do with no turn rules and no lane arrows
-      if (m.compareWith === 'none') compare = run(m.from, m.to, { ...m.options, rules: 'none', laneArrows: false });
+      const free = () => run(m.from, m.to, { ...m.options, rules: 'none', laneArrows: false });
+      if (m.compareWith === 'none') compare = free();
       else if (m.compareWith) compare = run(m.from, m.to, { ...m.options, rules: m.compareWith });
-      postMessage({ type: 'route', id: m.id, main, compare });
+      // No legal ride at all: show what it takes instead — first walking only across zebra
+      // crossings, then walking anywhere — and how far it would be without the rules.
+      let fallback = null, fallbackKind = null, freeDistM = null;
+      if (main.noRoute) {
+        if (!m.options.walkCrossings) { fallback = run(m.from, m.to, { ...m.options, walkCrossings: true }); fallbackKind = 'crossings'; }
+        if ((!fallback || fallback.error) && !m.options.allowWalk) { fallback = run(m.from, m.to, { ...m.options, allowWalk: true, walkCrossings: true }); fallbackKind = 'walk'; }
+        if (fallback && fallback.error) { fallback = null; fallbackKind = null; }
+        const f = m.compareWith === 'none' ? compare : free();
+        freeDistM = f && !f.error ? f.stats.distM : null;
+      }
+      postMessage({ type: 'route', id: m.id, main, compare, fallback, fallbackKind, freeDistM });
+    } else if (m.type === 'reach') {
+      graph.setProfile(m.options.profile || 'bike');
+      const s = graph.snapAll(m.from[0], m.from[1], { allowWalk: m.options.allowWalk !== false });
+      if (!s.length) { postMessage({ type: 'reach', id: m.id, error: 'Точка слишком далеко от улиц, по которым можно проехать' }); return; }
+      const t0 = performance.now();
+      const r = graph.reachMap(s, m.options, m.radius || 5000);
+      postMessage({ type: 'reach', id: m.id, ...r, ms: performance.now() - t0, snapped: [s[0].lon, s[0].lat] });
     }
   } catch (err) {
     postMessage({ type: 'error', message: String(err.message || err) });

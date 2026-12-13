@@ -31,9 +31,17 @@ map.on('error', (e) => {
 });
 
 const empty = { type: 'FeatureCollection', features: [] };
+// detour classes (same order as REACH_CLASSES in router.js): almost none, up to ×2, ×2–3, more, unreachable
+const REACH_COLORS = ['#8cc8a0', '#54aeff', '#0969da', '#0a3069', '#d1242f'];
+const REACH_LABELS = ['почти без крюка (до ×1,25)', 'крюк до ×2', 'крюк ×2–3', 'крюк больше ×3', 'не доехать'];
 function addLayers() {
-  for (const id of ['infra', 'cmp', 'route', 'points']) if (!map.getSource(id)) map.addSource(id, { type: 'geojson', data: empty });
+  for (const id of ['reach', 'infra', 'cmp', 'route', 'points']) if (!map.getSource(id)) map.addSource(id, { type: 'geojson', data: empty });
   const add = (l) => { if (!map.getLayer(l.id)) map.addLayer(l); };
+  // reachability map: under everything else; unreachable streets drawn thicker
+  add({ id: 'reach-line', type: 'line', source: 'reach', layout: { 'line-cap': 'round', 'line-join': 'round' },
+    paint: { 'line-color': ['match', ['get', 'c'], ...REACH_COLORS.flatMap((c, i) => [i, c]), '#888'],
+      'line-width': ['interpolate', ['linear'], ['zoom'], 11, ['match', ['get', 'c'], 4, 1.8, 1], 16, ['match', ['get', 'c'], 4, 5, 3.5]],
+      'line-opacity': 0.9 } });
   const vis = $('showInfra').checked ? 'visible' : 'none';
   add({ id: 'infra-path', type: 'line', source: 'infra', filter: ['==', ['get', 'kind'], 'path'],
     layout: { visibility: vis, 'line-cap': 'round' }, paint: { 'line-color': '#2da44e', 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 1, 16, 3.5], 'line-opacity': 0.8 } });
@@ -55,14 +63,19 @@ function addLayers() {
     paint: { 'circle-radius': 6, 'circle-color': ['match', ['get', 'type'], 'dismount', '#e8590c', '#1f6feb'],
       'circle-stroke-color': '#fff', 'circle-stroke-width': 2 } });
 }
-map.on('style.load', () => { addLayers(); if (infraData) map.getSource('infra').setData(infraData); if (lastResult) draw(lastResult); });
+map.on('style.load', () => {
+  addLayers();
+  if (infraData) map.getSource('infra').setData(infraData);
+  if (lastResult) draw(lastResult);
+  if (lastReach) drawReach(lastReach);
+});
 
 // ---------------------------------------------------------------- worker
 
 // Always load the current worker and router: browsers cache module workers aggressively, and a
 // stale router next to a fresh app.js gives wrong numbers. The worker passes the same stamp on.
 const worker = new Worker(new URL(`./worker.js?v=${Date.now()}`, import.meta.url), { type: 'module' });
-let ready = false, reqId = 0, lastResult = null, infraData = null;
+let ready = false, reqId = 0, lastResult = null, lastReach = null, infraData = null;
 
 worker.onmessage = (ev) => {
   const m = ev.data;
@@ -73,7 +86,7 @@ worker.onmessage = (ev) => {
     status('');
     $('built').textContent = `граф от ${m.built?.slice(0, 10) || '?'}, ${m.edges.toLocaleString('ru')} участков`;
     if ($('showInfra').checked) worker.postMessage({ type: 'infra' });
-    if (start && end) request();
+    request();
   } else if (m.type === 'infra') {
     infraData = m.geojson;
     map.getSource('infra')?.setData(infraData);
@@ -81,6 +94,10 @@ worker.onmessage = (ev) => {
     if (m.id !== reqId) return;
     lastResult = m;
     draw(m);
+  } else if (m.type === 'reach') {
+    if (m.id !== reqId) return;
+    lastReach = m;
+    drawReach(m);
   } else if (m.type === 'error') {
     status(m.message);
   }
@@ -100,8 +117,20 @@ const startM = mk('#2da44e', 'A'), endM = mk('#cf222e', 'Б');
 startM.on('dragend', () => { start = startM.getLngLat().toArray(); request(); });
 endM.on('dragend', () => { end = endM.getLngLat().toArray(); request(); });
 
+const mode = () => document.querySelector('input[name=mode]:checked').value;
+const HINTS = {
+  route: 'Кликните по карте: первая точка — старт, вторая — финиш. Маркеры можно перетаскивать.',
+  reach: 'Кликните по карте: улицы раскрасятся по тому, насколько дальше до них ехать по правилам. Красные — не доехать вовсе.',
+};
+
 map.on('click', (e) => {
   const p = e.lngLat.toArray();
+  if (mode() === 'reach') {
+    start = p; end = null;
+    startM.setLngLat(p).addTo(map); endM.remove();
+    request();
+    return;
+  }
   if (!start || (start && end)) {
     start = p; end = null;
     startM.setLngLat(p).addTo(map); endM.remove();
@@ -116,7 +145,16 @@ map.on('click', (e) => {
 });
 
 // speed and waiting time only change the numbers, not the route
-for (const el of document.querySelectorAll('input:not(#showInfra):not(#speed):not(#lightWait), select')) el.addEventListener('change', request);
+for (const el of document.querySelectorAll('input:not(#showInfra):not(#speed):not(#lightWait):not([name=mode]), select')) el.addEventListener('change', request);
+function setMode() {
+  const m = mode();
+  clearRoute(); clearReach();
+  $('hint').textContent = HINTS[m];
+  if (m === 'reach') { endM.remove(); end = null; }
+  else if (start && !end) $('hint').textContent = 'Теперь выберите финиш.';
+  request();
+}
+for (const el of document.querySelectorAll('input[name=mode]')) el.addEventListener('change', setMode);
 const showSpeed = () => {
   $('speedOut').textContent = `${$('speed').value} км/ч`;
   const w = Number($('lightWait').value);
@@ -172,6 +210,7 @@ function options() {
 }
 
 function request() {
+  if (mode() === 'reach') return requestReach();
   if (!start || !end) return;
   if (!ready) { status('Граф ещё загружается — маршрут построится автоматически.'); return; }
   const o = options();
@@ -179,6 +218,13 @@ function request() {
   const compareWith = sel && sel !== o.rules ? sel : null;
   status('Считаю маршрут…');
   worker.postMessage({ type: 'route', id: ++reqId, from: start, to: end, options: o, compareWith });
+}
+
+function requestReach() {
+  if (!start) return;
+  if (!ready) { status('Граф ещё загружается — карта построится автоматически.'); return; }
+  status('Считаю, куда отсюда можно доехать… (несколько секунд)');
+  worker.postMessage({ type: 'reach', id: ++reqId, from: start, options: options(), radius: 5000 });
 }
 
 // ---------------------------------------------------------------- output
@@ -192,6 +238,31 @@ function clearRoute() {
   lastResult = null;
   for (const id of ['route', 'cmp', 'points']) map.getSource(id)?.setData(empty);
   $('result').hidden = true;
+}
+function clearReach() {
+  lastReach = null;
+  map.getSource('reach')?.setData(empty);
+  $('reachResult').hidden = true;
+}
+
+function drawReach(m) {
+  if (m.error || !m.geojson) { clearReach(); status(m.error || 'Не получилось посчитать'); return; }
+  status('');
+  map.getSource('reach')?.setData(m.geojson);
+  const o = options();
+  $('reachTitle').textContent = `Отсюда по правилам «${RULE_NAMES[o.rules]}» · ${PROFILE_NAMES[o.profile]}`;
+  $('reachRows').innerHTML = m.share.map((sh, i) =>
+    `<i style="background:${REACH_COLORS[i]}"></i><span>${REACH_LABELS[i]}</span>` +
+    `<span class="num">${Math.round(sh * 100)}%</span><span class="num muted">${km(sh * m.totalM)}</span>`).join('');
+  const no = m.share[4], long = m.share[3] + m.share[2];
+  let note;
+  if (o.rules === 'none') note = 'Без ограничений крюков нет — выберите правила, чтобы сравнить.';
+  else if (no > 0.95) note = 'Отсюда по правилам почти никуда не выехать. ' + (o.laneArrows
+    ? 'Обычно это замкнутый квартал: на каждом перекрестке вокруг правая полоса только направо, и выезд из круга — только через полосы. Снимите галочку «Учитывать разметку полос», чтобы увидеть картину без этого.'
+    : 'Старт в ловушке из односторонних улиц и запрета левых поворотов.');
+  else note = `Не доехать до ${Math.round(no * 100)}% улиц вокруг` + (long > 0.01 ? `, еще до ${Math.round(long * 100)}% — вдвое дальше и больше.` : '.');
+  $('reachNote').innerHTML = `<span class="${no > 0.1 ? 'bad' : ''}">${note}</span>`;
+  $('reachResult').hidden = false;
 }
 
 /** Travel time: riding at the chosen speed, walking at 4.5 km/h, dismounting, and every light. */
@@ -224,13 +295,29 @@ function summary(st) {
 }
 
 function draw(m) {
-  const { main, compare } = m;
+  const { compare, fallback, fallbackKind, freeDistM } = m;
+  let main = m.main, blocked = null;
   if (main.error) {
-    clearRoute();
-    status(main.error === 'Маршрут не найден' && !options().allowWalk && !options().walkCrossings
-      ? 'Без спешивания сюда не доехать: мешает пеший участок или запрет левых поворотов. Разрешите спешиваться или сдвиньте точку.'
-      : main.error);
-    return;
+    if (!main.noRoute) { clearRoute(); status(main.error); return; }
+    // no legal ride at all: say so plainly, then show what it takes
+    const o = options();
+    const free = freeDistM != null ? ` Без ограничений здесь ${km(freeDistM)}.` : '';
+    blocked = `<p class="bad"><b>По этим правилам сюда не доехать — никаким объездом.</b>${free}</p>` +
+      (fallback ? `<p class="small">${fallbackKind === 'crossings'
+        ? 'Если спешиваться на пешеходных переходах, путь есть:'
+        : 'Путь есть, только если идти пешком часть дороги:'}</p>` : '');
+    if (!fallback) {
+      clearRoute();
+      $('result').hidden = false;
+      $('rTitle').textContent = `${RULE_NAMES[o.rules]} · ${PROFILE_NAMES[o.profile]}`;
+      $('rStats').innerHTML = blocked + '<p class="small">Даже пешком: точка в зоне, куда нельзя, или нет связи с улицами.</p>';
+      $('cmpRow').hidden = !(compare && !compare.error);
+      if (compare && !compare.error) { map.getSource('cmp')?.setData(compare.geojson); $('cStats').innerHTML = summary(compare.stats); }
+      $('delta').textContent = '';
+      status('');
+      return;
+    }
+    main = fallback;
   }
   status('');
   map.getSource('route')?.setData(main.geojson);
@@ -243,7 +330,7 @@ function draw(m) {
   $('result').hidden = false;
   const o = options();
   $('rTitle').textContent = `${RULE_NAMES[o.rules]} · ${PROFILE_NAMES[o.profile]}`;
-  $('rStats').innerHTML = summary(main.stats);
+  $('rStats').innerHTML = (blocked || '') + summary(main.stats);
   const showCmp = compare && !compare.error;
   $('cmpRow').hidden = !showCmp;
   const cmpName = RULE_NAMES[$('compareWith').value] || '';
@@ -253,7 +340,7 @@ function draw(m) {
     $('cStats').innerHTML = summary(compare.stats);
     const dt = eta(main.stats).total - eta(compare.stats).total, dd = main.stats.distM - compare.stats.distM;
     const dl = (main.stats.lights || 0) - (compare.stats.lights || 0);
-    $('delta').textContent = Math.abs(dt) < 30 && Math.abs(dd) < 50
+    $('delta').textContent = blocked ? '' : Math.abs(dt) < 30 && Math.abs(dd) < 50
       ? 'Ограничения почти не влияют на этот маршрут.'
       : `Цена ограничений: ${dt >= 0 ? '+' : '−'}${min(Math.abs(dt))}, ${dd >= 0 ? '+' : '−'}${km(Math.abs(dd))}` +
         (dl ? `, светофоров ${dl > 0 ? '+' : '−'}${Math.abs(dl)}` : '') + '.';

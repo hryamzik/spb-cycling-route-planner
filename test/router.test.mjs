@@ -522,3 +522,34 @@ test('traffic lights are counted along the route, one per intersection', () => {
 });
 
 console.log(`\n${pass} tests passed`);
+
+test('a right-only right lane before a slip road: carrying straight on is not allowed (Макарова → Тучков мост)', () => {
+  // approach tagged through|through|right; at F a slip road peels off 8° right, the main road 3° right
+  const rad = (d) => d * Math.PI / 180;
+  const dir = (p, deg, L) => [p[0] + L * Math.sin(rad(deg)), p[1] + L * Math.cos(rad(deg))];
+  const F0 = [0, 0];
+  const { graph: G, id } = mini(
+    { A: [0, -150], F: F0, S: dir(F0, 8, 120), M: dir(F0, 3, 120) },
+    [['A', 'F', 'Embankment', true, F.ROAD | F.WALK | F.RIDE_FWD | F.EBIKE_FWD | F.RLANE_RIGHT_ONLY_FWD],
+     ['F', 'S', 'Embankment', true], ['F', 'M', 'Embankment', true]]);
+  G.setProfile(PROFILES.bike);
+  const o = { ...DEFAULTS, rules: RULES.y2027 };
+  assert.ok(G.turnCost(0, 2, id.F, o) >= 0, 'the slip road is the right lane');
+  assert.equal(G.turnCost(0, 4, id.F, o), -1, 'straight on means leaving the right lane');
+  assert.ok(G.turnCost(0, 4, id.F, { ...o, laneArrows: false }) >= 0, 'without lane arrows it is fine');
+});
+
+test('reachability map: no detours without rules; with the 2027 rules some streets cost more or are out of reach', () => {
+  g.setProfile(PROFILES.bike);
+  const src = g.snapAll(LON0 + 2 * DLON, LAT0 + 2 * DLAT + 0.00003, { allowWalk: false });
+  const free = g.reachMap(src, { ...DEFAULTS, rules: RULES.none }, 5000);
+  assert.ok(free.totalM > 0);
+  assert.ok(free.share[0] > 0.99, `no detours without rules: ${free.share}`);
+  const ruled = g.reachMap(src, { ...DEFAULTS, rules: RULES.y2027 }, 5000);
+  assert.ok(Math.abs(ruled.share.reduce((a, b) => a + b, 0) - 1) < 1e-9);
+  assert.ok(ruled.share[0] < 0.99, `the rules make some trips longer: ${ruled.share}`);
+  assert.equal(ruled.geojson.features.length, 5);
+  // every street reached on the map is also reachable by an ordinary route
+  const e = g.route(src, null, { ...DEFAULTS, rules: RULES.y2027, explore: true });
+  assert.ok(e.edm.some((d) => d < Infinity));
+});

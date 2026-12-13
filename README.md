@@ -90,7 +90,22 @@ if you choose, the one under current rules) with the same figures, and the diffe
 **Lane arrows.** Where `turn:lanes` says the right-hand lane may only turn right, a cyclist at
 the right edge can only go right at that junction; going straight or left would mean crossing
 lanes. It's a strict reading of the rules and there's a setting to turn it off. 1,232 approaches
-in the city are tagged like that.
+in the city are tagged like that. Where the right lane peels off as a slip road at a shallow angle
+(the right-most way on bends less than 30°), only the slip road is allowed: carrying straight on
+would mean leaving the right lane (93 such forks, e.g. набережная Макарова before Тучков мост).
+
+**No legal route.** When the rules leave no way at all to ride there, the panel says so, gives the
+distance without the rules, and shows the route that dismounts at zebra crossings (or, failing
+that, walks part of the way).
+
+**Reachability map.** The second mode colours every street within 5 km of a clicked point by how
+much longer the trip is under the rules than without them, and marks the ones you can't reach at
+all. It searches all streets once with the rules and once without (the same turn logic as routing,
+2–3 s in the browser). Driveways, courtyards and footpaths are left out. Some findings with the
+2027 rules and lane arrows: from Петроградская a third of the streets around can't be reached,
+including the whole eastern part of Васильевский остров (every bridge lands you on an embankment
+with the river on your right, so every way inland is a left turn); from улица Восстания at Невский
+the start is in a closed loop of right-only lanes and nothing else is reachable.
 
 Also modelled:
 - 24.6¹: you can only cross a carriageway on a bike crossing, otherwise on foot. Footways and pavements are walk-only, so a `footway=crossing` is crossed on foot.
