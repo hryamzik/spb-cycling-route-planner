@@ -13,6 +13,7 @@ export const F = {
   CROSSING: 16384, // pedestrian crossing of a carriageway
   NO_ELECTRIC: 32768, // zone where electric vehicles are banned (e.g. Елагин остров park)
   RLANE_LEFT_FWD: 65536, RLANE_LEFT_BWD: 131072, // turn:lanes: the rightmost lane may turn left
+  NO_VEHICLES: 262144, // zone no bicycle of any kind may enter, not even pushed (e.g. Елагин остров park)
 };
 
 // Vehicle profiles. The graph stores permissions and times for two base
@@ -141,6 +142,7 @@ export class Graph {
   canRide(de) {
     const f = this.fl[de >> 1];
     if ((f & (de & 1 ? this._bwd : this._fwd)) === 0) return false;
+    if (f & F.NO_VEHICLES) return false;
     if (this._noPave && (f & F.PAVEMENT)) return false;
     // 24.6.1 (2027) applies to СИМ too: a carriageway is crossed on a bike crossing, otherwise on foot
     if (f & F.CROSSING) return false;
@@ -175,6 +177,7 @@ export class Graph {
   canWalk(de) {
     const f = this.fl[de >> 1];
     // an electric vehicle may not be taken into a no-electric zone at all, not even pushed
+    if (f & F.NO_VEHICLES) return false; // you may not even push a bike through
     return (f & F.WALK) !== 0 && !(this.spec && this.spec.base === 'ebike' && (f & F.NO_ELECTRIC));
   }
   startBearing(de) { const e = de >> 1; return de & 1 ? (this.be[e] + 180) % 360 : this.bs[e]; }

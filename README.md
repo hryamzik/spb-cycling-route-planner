@@ -90,7 +90,7 @@ Also modelled:
 
   Without dismounting, 11% of separate bike paths are cut off (26% before the links). With the "dismount at pedestrian crossings" option, practically none are. Many paths run along one side of a street or bridge, so getting onto them from the other side means a crossing or a left turn. That's why, under the 2027 rules, routes often skip them unless that option is on.
 - Bicycle zones (sign 5.39). These are almost never mapped in OSM, so draw them in `data/bike_zones.geojson`.
-- Local rules OSM doesn't carry go in `data/restricted_zones.geojson`: polygons with `no_electric: true` and/or `bike_max_kmh`. Right now it holds the ЦПКиО park on Елагин остров. Vehicles with an electric drive are banned there by park rules (2024), so e-bikes can neither ride nor push through, and bicycles are limited to 10 km/h. Opening hours of park gates aren't modelled yet.
+- Local rules OSM doesn't carry go in `data/restricted_zones.geojson`: polygons with `no_vehicles: true` (no bicycle of any kind, not even pushed), `no_electric: true` (no e-bikes, not even pushed) and/or `bike_max_kmh`. Right now it holds the ЦПКиО park on Елагин остров, where no bicycles are allowed at all, so routes go round it. Opening hours of park gates aren't modelled yet.
 
 ## Deploy
 

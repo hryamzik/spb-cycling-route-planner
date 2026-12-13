@@ -78,6 +78,7 @@ F_RIDE_FWD, F_RIDE_BWD, F_WALK, F_ROAD, F_TRAM, F_MOVABLE, F_STEPS = 1, 2, 4, 8,
 F_INFRA_FWD, F_INFRA_BWD, F_EBIKE_FWD, F_EBIKE_BWD, F_SIDEPATH, F_PAVEMENT, F_LINK, F_CROSSING = (
     128, 256, 512, 1024, 2048, 4096, 8192, 16384)
 F_NO_ELECTRIC = 32768   # inside a zone where electric vehicles are banned (park rules)
+F_NO_VEHICLES = 262144  # inside a zone where no bicycles of any kind may enter, even pushed
 # turn:lanes says the rightmost lane may turn left (current rules: then cyclists may too)
 F_RLANE_LEFT_FWD, F_RLANE_LEFT_BWD = 65536, 131072
 
@@ -428,7 +429,8 @@ def near_tram(pts, grid, cell):
 
 def load_restrictions(path):
     """Zones with local rules OSM doesn't carry (park bans, speed limits):
-    GeoJSON polygons with properties no_electric (bool) and bike_max_kmh (number)."""
+    GeoJSON polygons with properties no_vehicles (bool: no bicycles at all, not even
+    pushed), no_electric (bool) and bike_max_kmh (number)."""
     if not path:
         return []
     try:
@@ -444,6 +446,7 @@ def load_restrictions(path):
             xs = [x for x, _ in rings[0]]; ys = [y for _, y in rings[0]]
             zones.append({"rings": rings, "bbox": (min(xs), min(ys), max(xs), max(ys)),
                           "no_electric": bool(p.get("no_electric")), "bike_max_kmh": p.get("bike_max_kmh"),
+                          "no_vehicles": bool(p.get("no_vehicles")),
                           "name": p.get("name", "")})
     return zones
 
@@ -459,8 +462,10 @@ def apply_restrictions(E, node_lon, node_lat, zones):
             if not (x0 <= x <= x1 and y0 <= y <= y1) or not point_in_poly(x, y, z["rings"]):
                 continue
             hits += 1
-            if z["no_electric"]:
+            if z["no_electric"] or z["no_vehicles"]:
                 E["fl"][i] = (E["fl"][i] & ~(F_EBIKE_FWD | F_EBIKE_BWD)) | F_NO_ELECTRIC
+            if z["no_vehicles"]:
+                E["fl"][i] = (E["fl"][i] & ~(F_RIDE_FWD | F_RIDE_BWD)) | F_NO_VEHICLES
             if z["bike_max_kmh"]:
                 L = E["len"][i] / 10
                 E["tb"][i] = max(E["tb"][i], round(L / (z["bike_max_kmh"] / 3.6) * 10))

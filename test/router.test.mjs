@@ -465,4 +465,19 @@ test('a square is not a street to follow round a bend (Благовещенск�
   assert.equal(r, null, 'a 62° left turn split over a square is still a left turn');
 });
 
+test('no-vehicles zone: no profile may ride or push a bike through', () => {
+  const park = F.WALK | F.NO_VEHICLES | F.NO_ELECTRIC;                // RIDE/EBIKE flags cleared by the build
+  const { graph: G, ll } = mini(
+    { A: [0, 0], P: [200, 0], B: [400, 0], D1: [0, -300], D2: [400, -300] },
+    [['A', 'P', 'Park path', false, park], ['P', 'B', 'Park path', false, park],
+     ['A', 'D1', 'Detour'], ['D1', 'D2', 'Detour'], ['D2', 'B', 'Detour']]);
+  for (const profile of Object.values(PROFILES)) {
+    G.setProfile(profile);
+    for (const extra of [{}, { allowWalk: true }]) {
+      const r = G.route(G.snapAll(...ll([0, -10])), G.snapAll(...ll([400, -10])), { rules: RULES.none, profile, ...extra });
+      assert.ok(r && !r.legs.some((l) => G.names[G.nm[l.de >> 1]] === 'Park path'), `${profile} ${JSON.stringify(extra)} keeps out`);
+    }
+  }
+});
+
 console.log(`\n${pass} tests passed`);

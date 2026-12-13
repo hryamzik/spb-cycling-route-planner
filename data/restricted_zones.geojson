@@ -6,9 +6,9 @@
    "properties": {
     "name": "ЦПКиО им. Кирова (Елагин остров)",
     "no_electric": true,
-    "bike_max_kmh": 10,
-    "note": "Park rules: vehicles with an electric drive are banned; bicycles allowed at up to 10 km/h. Outline from OSM (leisure=park).",
-    "source": "https://www.dp.ru/a/2024/06/13/v-parke-na-elaginom-ostrove"
+    "note": "No bicycles or e-bikes in the park, not even pushed (park rules; electric vehicles banned since 2024, bicycles reported banned since). Outline from OSM (leisure=park).",
+    "source": "https://www.dp.ru/a/2024/06/13/v-parke-na-elaginom-ostrove",
+    "no_vehicles": true
    },
    "geometry": {
     "type": "Polygon",
