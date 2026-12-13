@@ -451,4 +451,18 @@ test('current rules: left allowed from a multi-lane road when the right lane may
   }
 });
 
+test('a square is not a street to follow round a bend (Благовещенский мост → площадь Трезини → embankment)', () => {
+  const rad = (d) => d * Math.PI / 180, at = (b, d, o = [0, 0]) => [o[0] + d * Math.sin(rad(b)), o[1] + d * Math.cos(rad(b))];
+  // bridge heading north into J1 on the square; the square bends 37° left to J2, then the embankment 25° further left;
+  // a straighter street also leaves J1 (so the bend is a turn), and a side street keeps J2 a junction
+  const J2 = at(323, 41);
+  const { graph: G, ll } = mini(
+    { S: at(180, 200), J1: [0, 0], N: at(0, 150), J2, W: at(298, 200, J2), X: at(200, 120, J2) },
+    [['S', 'J1', 'Bridge', true], ['J1', 'J2', 'площадь Трезини', true], ['J1', 'N', 'Line street'],
+     ['J2', 'W', 'Embankment', true], ['J2', 'X', 'площадь Трезини']]);
+  G.setProfile(PROFILES.bike);
+  const r = G.route(G.snapAll(...ll(at(180, 100))), G.snapAll(...ll(at(298, 100, J2))), { rules: RULES.y2027 });
+  assert.equal(r, null, 'a 62° left turn split over a square is still a left turn');
+});
+
 console.log(`\n${pass} tests passed`);

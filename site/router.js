@@ -62,9 +62,12 @@ export const DEFAULTS = {
 };
 
 const RIDE = 0, WALK = 1;
-const SAME_STREET_MAX_BEND = 60; // degrees
+const SAME_STREET_MAX_BEND = 30; // degrees
+// a square's name wraps round its corners: following it is not following a street
+const SQUARE_RE = /(^|\s)(площадь|пл\.)(\s|$)/i;
 const BEARING_REACH_M = 30;      // directions at a junction are measured this far along each road
-const CONNECTOR_MAX_M = 30;      // edges shorter than this between junctions are connectors
+const CONNECTOR_MAX_M = 60;      // edges shorter than this between junctions are connectors
+const SHORT_MAX_M = 30;          // edges shorter than this can make up a tiny loop (reversal check)
 const CHAIN_MAX = 6, CHAIN_MAX_M = 100; // a run of connectors is judged as one manoeuvre up to this
 const REVERSAL_MAX_M = 60;       // doubling back within this distance (through short pieces) is a U-turn
 
@@ -370,7 +373,7 @@ export class Graph {
     // at the end of a divided road the "same street" continues on the opposite
     // carriageway, and that is a U-turn.
     const nIn = this.nm[din >> 1];
-    if (junction && !isU && Math.abs(ang) <= SAME_STREET_MAX_BEND && this.names[nIn] &&
+    if (junction && !isU && Math.abs(ang) <= SAME_STREET_MAX_BEND && this.names[nIn] && !SQUARE_RE.test(this.names[nIn]) &&
         this.nm[dout >> 1] === nIn && this._straightestSameName(din, v) === dout) ang = 0;
     // Leaving the straight-ahead road at an angle is a turn even if gentle: if a straighter
     // way on exists, a bend of leftAngleTurn or more to the left counts as a left turn.
@@ -441,7 +444,7 @@ export class Graph {
   }
 
   /** Any short edge: a reversal made through a run of these may be a U-turn. */
-  _isShort(de) { return this.len[de >> 1] < CONNECTOR_MAX_M; }
+  _isShort(de) { return this.len[de >> 1] < SHORT_MAX_M; }
 
   /** A short rideable edge between two junctions: turns through it are judged together. */
   _isConnector(de) {
@@ -548,7 +551,7 @@ export class Graph {
         const c = cost + t2 + rideCost[d2];
         if (dstList) offerOn(d2, cost + t2, rideCost[d2], s, RIDE, chain);
         const L = lenSum + this.len[d2 >> 1];
-        if (this._isShort(d2) && chain.length < CHAIN_MAX && L <= CHAIN_MAX_M) {
+        if ((this._isShort(d2) || this._isConnector(d2)) && chain.length < CHAIN_MAX && L <= CHAIN_MAX_M) {
           const isConn = this._isConnector(d2);
           throughConnectors(s, d2, c, [...chain, d2], [...hist, [d2, h2, L]], L,
             isConn ? (connSum !== null ? connSum + a2 : a2) : null, isConn ? (connSum !== null ? connDin : dcur) : -1);
@@ -610,7 +613,7 @@ export class Graph {
           else extra = o.remountPenalty;
           if (extra >= 0) {
             if (onTarget) offerOn(dout, base + extra, rc, s, RIDE);
-            if (m === RIDE && this._isShort(dout)) {
+            if (m === RIDE && (this._isShort(dout) || this._isConnector(dout))) {
               const a1 = this.turnAngle(din, dout), conn = this._isConnector(dout);
               const L1 = this.len[dout >> 1];
               throughConnectors(s, dout, base + extra + rc, [dout], [[din, 0, 0], [dout, a1, L1]], L1, conn ? a1 : null, conn ? din : -1);
