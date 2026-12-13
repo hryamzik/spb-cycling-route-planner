@@ -480,4 +480,17 @@ test('no-vehicles zone: no profile may ride or push a bike through', () => {
   }
 });
 
+test('a branch that starts gently and then bends hard left is a left turn (Стрелка)', () => {
+  const rad = (d) => d * Math.PI / 180, at = (b, d, o = [0, 0]) => [o[0] + d * Math.sin(rad(b)), o[1] + d * Math.cos(rad(b))];
+  // embankment heading 45°; at J a bridge goes off right (150°); the square leaves at 30° for 20 m (K, a plain bend), then 340°
+  const K = at(30, 20);
+  const { graph: G, ll } = mini(
+    { A: at(225, 150), J: [0, 0], BR: at(150, 200), K, N: at(340, 150, K) },
+    [['A', 'J', 'Embankment', true], ['J', 'BR', 'Bridge', true], ['J', 'K', 'Square', true], ['K', 'N', 'Square', true]]);
+  G.setProfile(PROFILES.bike);
+  assert.ok(G.turnAngle(0, 4) < -40, `measured ${G.turnAngle(0, 4)}° (the first 20 m alone look like -15°)`);
+  assert.equal(G.route(G.snapAll(...ll(at(225, 75))), G.snapAll(...ll(at(340, 75, K))), { rules: RULES.y2027 }), null);
+  assert.ok(G.route(G.snapAll(...ll(at(225, 75))), G.snapAll(...ll(at(340, 75, K))), { rules: RULES.none }));
+});
+
 console.log(`\n${pass} tests passed`);

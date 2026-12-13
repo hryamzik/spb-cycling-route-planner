@@ -66,7 +66,7 @@ const RIDE = 0, WALK = 1;
 const SAME_STREET_MAX_BEND = 30; // degrees
 // a square's name wraps round its corners: following it is not following a street
 const SQUARE_RE = /(^|\s)(площадь|пл\.)(\s|$)/i;
-const BEARING_REACH_M = 30;      // directions at a junction are measured this far along each road
+const BEARING_FROM_M = 20, BEARING_REACH_M = 50; // a road's direction at a junction: between these distances along it
 const CONNECTOR_MAX_M = 60;      // edges shorter than this between junctions are connectors
 const SHORT_MAX_M = 30;          // edges shorter than this can make up a tiny loop (reversal check)
 const CHAIN_MAX = 6, CHAIN_MAX_M = 100; // a run of connectors is judged as one manoeuvre up to this
@@ -199,27 +199,33 @@ export class Graph {
     if (!this._far) { this._far = new Int16Array(2 * this.M).fill(-1); }
     let b = this._far[de];
     if (b >= 0) return b;
+    // Walk along the road from the tail of de (continuing through plain bends, and through
+    // junctions along the same non-square street) and take the direction between the points
+    // BEARING_FROM_M and BEARING_REACH_M along: where the road has settled after the junction.
+    // A branch that starts gently and then bends hard (e.g. Биржевая площадь curving round the
+    // Стрелка) is judged by where it really takes you.
     const x0 = this.lon[this.tail(de)], y0 = this.lat[this.tail(de)];
     const kx = Math.cos((y0 * Math.PI) / 180);
-    let cur = de, need = BEARING_REACH_M, px = x0, py = y0, tx = x0, ty = y0;
-    for (let hop = 0; hop < 4 && need > 0; hop++) {
+    const pts = [[x0, y0, 0]];
+    let cur = de, dist = 0;
+    for (let hop = 0; hop < 6 && dist < BEARING_REACH_M; hop++) {
       const c = this.coords(cur);
-      for (let i = 1; i < c.length && need > 0; i++) {
-        const d = Math.hypot((c[i][0] - px) * kx, c[i][1] - py) * 111200;
-        if (d >= need) { const u = need / d; tx = px + u * (c[i][0] - px); ty = py + u * (c[i][1] - py); need = 0; break; }
-        need -= d; px = c[i][0]; py = c[i][1]; tx = px; ty = py;
+      for (let i = 1; i < c.length && dist < BEARING_REACH_M; i++) {
+        const [px, py] = pts[pts.length - 1];
+        dist += Math.hypot((c[i][0] - px) * kx, c[i][1] - py) * 111200;
+        pts.push([c[i][0], c[i][1], dist]);
       }
-      if (need <= 0) break;
+      if (dist >= BEARING_REACH_M) break;
       const v = this.head(cur);
       let nxt = -1;
       if (this.outStart[v + 1] - this.outStart[v] === 2) {
         nxt = this.out[this.outStart[v]] === (cur ^ 1) ? this.out[this.outStart[v] + 1] : this.out[this.outStart[v]];
       } else {
-        // at a junction, keep following the same street (its straightest continuation)
+        const nmCur = this.names[this.nm[cur >> 1]];
         let best = 999;
-        for (let k = this.outStart[v]; k < this.outStart[v + 1]; k++) {
+        if (nmCur && !SQUARE_RE.test(nmCur)) for (let k = this.outStart[v]; k < this.outStart[v + 1]; k++) {
           const d = this.out[k];
-          if (d === (cur ^ 1) || this.nm[d >> 1] !== this.nm[cur >> 1] || !this.names[this.nm[cur >> 1]]) continue;
+          if (d === (cur ^ 1) || this.nm[d >> 1] !== this.nm[cur >> 1]) continue;
           const a = Math.abs(((this.startBearing(d) - this.endBearing(cur) + 540) % 360) - 180);
           if (a < 30 && a < best) { best = a; nxt = d; }
         }
@@ -227,8 +233,19 @@ export class Graph {
       if (nxt < 0) break;
       cur = nxt;
     }
-    if (tx === x0 && ty === y0) b = this.startBearing(de);
-    else b = Math.round((Math.atan2((tx - x0) * kx, ty - y0) * 180 / Math.PI + 360) % 360) % 360;
+    const at = (m) => {                      // point m metres along the walked polyline
+      for (let i = 1; i < pts.length; i++) if (pts[i][2] >= m) {
+        const [ax, ay, ad] = pts[i - 1], [bx, by, bd] = pts[i], u = bd > ad ? (m - ad) / (bd - ad) : 0;
+        return [ax + u * (bx - ax), ay + u * (by - ay)];
+      }
+      return [pts[pts.length - 1][0], pts[pts.length - 1][1]];
+    };
+    const total = pts[pts.length - 1][2];
+    let p, q;
+    if (total >= BEARING_REACH_M) { p = at(BEARING_FROM_M); q = at(BEARING_REACH_M); }
+    else if (total > 3) { p = [x0, y0]; q = at(total); }
+    if (!p || (p[0] === q[0] && p[1] === q[1])) b = this.startBearing(de);
+    else b = Math.round((Math.atan2((q[0] - p[0]) * kx, q[1] - p[1]) * 180 / Math.PI + 360) % 360) % 360;
     this._far[de] = b;
     return b;
   }
