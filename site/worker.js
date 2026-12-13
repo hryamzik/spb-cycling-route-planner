@@ -6,7 +6,9 @@ const routerReady = import(`./router.js${self.location.search}`);
 let graph = null;
 
 async function load(url) {
-  const res = await fetch(url);
+  // revalidate with the server every time (downloads again only if the file changed): a stale
+  // cached graph silently lacks newer data such as traffic lights
+  const res = await fetch(url, { cache: 'no-cache' });
   if (!res.ok) throw new Error(`Не удалось загрузить граф (${res.status})`);
   const total = Number(res.headers.get('content-length')) || 0;
   const reader = res.body.getReader();

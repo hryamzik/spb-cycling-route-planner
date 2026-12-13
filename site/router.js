@@ -88,6 +88,7 @@ export class Graph {
     // traffic lights: on graph nodes, and inside edges (‰ of the edge length from a to b)
     this.nodeSig = Uint8Array.from(n.sig || new Array(this.N).fill(0));
     this.edgeSig = new Map();
+    this.hasSignals = !!data.signals; // graphs built before lights were added have none
     if (data.signals) data.signals.e.forEach((e, i) => this.edgeSig.set(e, data.signals.f[i].map((x) => x / 1000)));
     this.a = Int32Array.from(e.a);
     this.b = Int32Array.from(e.b);
@@ -777,7 +778,7 @@ export class Graph {
       }
     }
     st.distM = st.rideM + st.walkM;
-    st.lights = this._countLights(legs);
+    st.lights = this.hasSignals ? this._countLights(legs) : null;
     return st;
   }
 

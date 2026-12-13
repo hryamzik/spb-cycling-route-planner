@@ -207,7 +207,8 @@ function eta(st) {
 function summary(st) {
   const t = eta(st);
   const parts = [`<span class="big">${km(st.distM)} · ${min(t.total)}</span> · 🚦 ${st.lights ?? '?'}` +
-    (t.lights > 0 ? ` <span class="small">(из них светофоры до ${min(t.lights)})</span>` : '')];
+    (t.lights > 0 ? ` <span class="small">(из них светофоры до ${min(t.lights)})</span>` : '') +
+    (st.lights == null ? ' <span class="small">(нет данных о светофорах — пересоберите граф)</span>' : '')];
   if (st.rideM > 0) {
     const pct = (m) => Math.round((100 * m) / st.distM);
     let infra = `по велоинфраструктуре ${pct(st.infraM)}%`;
