@@ -79,6 +79,19 @@ without a lane. The busier the road, the stronger the push, so quiet residential
 stay usable. The panel shows what share of the route uses bike infrastructure, and a map
 layer shows all paths and lanes.
 
+**Time, lights and the price of the rules.** The panel shows distance, number of traffic lights
+and an estimated time. Riding is counted at an average speed you set (default 15 km/h), walking at
+4.5 km/h, plus a wait at every light (default 2 min, the worst case where every light is red; a
+typical cycle is 1–2 min, so on average it's about half). Lights come from OSM
+(`highway=traffic_signals`, signal-controlled crossings), and several within 40 m count as one
+intersection. Alongside, the app draws the route you would take with no turn rules at all (or,
+if you choose, the one under current rules) with the same figures, and the difference between them.
+
+**Lane arrows.** Where `turn:lanes` says the right-hand lane may only turn right, a cyclist at
+the right edge can only go right at that junction; going straight or left would mean crossing
+lanes. It's a strict reading of the rules and there's a setting to turn it off. 1,232 approaches
+in the city are tagged like that.
+
 Also modelled:
 - 24.6¹: you can only cross a carriageway on a bike crossing, otherwise on foot. Footways and pavements are walk-only, so a `footway=crossing` is crossed on foot.
 - One-way streets (respecting `oneway:bicycle=no` and contraflow lanes), steps, and cobbles (`surface=sett` is common in SPb; an e-bike slows down less on them).

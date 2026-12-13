@@ -79,6 +79,24 @@ F_INFRA_FWD, F_INFRA_BWD, F_EBIKE_FWD, F_EBIKE_BWD, F_SIDEPATH, F_PAVEMENT, F_LI
     128, 256, 512, 1024, 2048, 4096, 8192, 16384)
 F_NO_ELECTRIC = 32768   # inside a zone where electric vehicles are banned (park rules)
 F_NO_VEHICLES = 262144  # inside a zone where no bicycles of any kind may enter, even pushed
+# turn:lanes says the rightmost lane may only turn right: set on the LAST edge of the approach
+# (in the direction of travel), because the arrows apply at the junction the way ends at
+F_RLANE_RIGHT_ONLY_FWD, F_RLANE_RIGHT_ONLY_BWD = 524288, 1048576
+RIGHT_TOKENS = {"right", "slight_right", "sharp_right", "merge_to_right"}
+
+
+def right_lane_right_only(tags, oneway):
+    """(fwd, bwd): is the rightmost lane marked for right turns only?"""
+    def ok(v):
+        if not v:
+            return False
+        last = {t for t in v.split("|")[-1].split(";") if t}
+        return bool(last) and last <= RIGHT_TOKENS
+    if oneway in ("yes", "1", "true"):
+        return ok(tags.get("turn:lanes") or tags.get("turn:lanes:forward")), False
+    if oneway == "-1":
+        return False, ok(tags.get("turn:lanes") or tags.get("turn:lanes:backward"))
+    return ok(tags.get("turn:lanes:forward")), ok(tags.get("turn:lanes:backward"))
 # turn:lanes says the rightmost lane may turn left (current rules: then cyclists may too)
 F_RLANE_LEFT_FWD, F_RLANE_LEFT_BWD = 65536, 131072
 
@@ -264,6 +282,7 @@ def classify(tags):
         "lanes_f": lanes_f,
         "lanes_b": lanes_b,
         "name": tags.get("name", "") or tags.get("ref", ""),
+        "rro": right_lane_right_only(tags, oneway) if road else (False, False),
         # may become a short access link to a bike path (not a road crossing: 24.6.1)
         "link_ok": hw in ("footway", "pedestrian") and tags.get("footway") != "crossing"
                    and "crossing" not in tags and bicycle not in NO and access not in NO,
@@ -367,6 +386,12 @@ class Collector(osmium.SimpleHandler):
     def __init__(self, bbox=None):
         super().__init__()
         self.bbox = bbox
+        self.signals = set()   # node ids with traffic lights
+
+    def node(self, n):
+        hw = n.tags.get("highway")
+        if hw == "traffic_signals" or (hw == "crossing" and n.tags.get("crossing") == "traffic_signals"):
+            self.signals.add(n.id)
         self.ways = []          # (props, [(node_id, lon, lat), ...])
         self.trams = []         # [(lon, lat), ...] per tram way
 
@@ -523,12 +548,13 @@ def build(src, zones_path=None, bbox=None, restrictions_path=None):
         for i, (nid, _, _) in enumerate(nodes):
             use[nid] += 2 if i in (0, len(nodes) - 1) else 1
 
-    node_index, node_lon, node_lat = {}, [], []
+    node_index, node_lon, node_lat, node_osm_id = {}, [], [], []
 
     def nidx(nid, lon, lat):
         k = node_index.get(nid)
         if k is None:
             k = node_index[nid] = len(node_lon)
+            node_osm_id.append(nid)
             node_lon.append(lon)
             node_lat.append(lat)
         return k
@@ -538,9 +564,11 @@ def build(src, zones_path=None, bbox=None, restrictions_path=None):
     E = defaultdict(list)
 
     link_cand = []   # edge indices of footway pieces that could become access links
+    sig_edges = {}   # edge index -> traffic light positions inside it (‰ of length)
 
     for props, nodes in c.ways:
         start = 0
+        first_edge = len(E["a"])
         for i in range(1, len(nodes)):
             if i == len(nodes) - 1 or use[nodes[i][0]] > 1:
                 seg = nodes[start:i + 1]
@@ -579,14 +607,30 @@ def build(src, zones_path=None, bbox=None, restrictions_path=None):
                 E["be"].append(round(be))
                 E["nm"].append(name_ix[nm])
                 interior = pts[1:-1]
+                # traffic lights inside this edge, as fractions of its length from a to b
+                if any(nid in c.signals for nid, _, _ in seg[1:-1]):
+                    acc, fr = 0.0, []
+                    for j in range(1, len(seg) - 1):
+                        acc += dist(*pts[j - 1], *pts[j])
+                        if seg[j][0] in c.signals:
+                            fr.append(round(acc / length * 1000))
+                    sig_edges[len(E["a"]) - 1] = fr
                 geo, px, py = [], round(pts[0][0] * 1e6), round(pts[0][1] * 1e6)
                 for x, y in interior:
                     ix, iy = round(x * 1e6), round(y * 1e6)
                     geo += [ix - px, iy - py]
                     px, py = ix, iy
                 E["geo"].append(geo)
+        if len(E["a"]) > first_edge:
+            f_only, b_only = props["rro"]
+            if f_only:
+                E["fl"][-1] |= F_RLANE_RIGHT_ONLY_FWD          # last edge, travelling forward
+            if b_only:
+                E["fl"][first_edge] |= F_RLANE_RIGHT_ONLY_BWD   # first edge, travelling backward
 
     links = make_links(E, link_cand)
+    rro = sum(1 for i in range(len(E["a"])) if E["fl"][i] & (F_RLANE_RIGHT_ONLY_FWD | F_RLANE_RIGHT_ONLY_BWD))
+    print(f"{rro} approach edges whose right lane may only turn right", file=sys.stderr)
     restricted = apply_restrictions(E, node_lon, node_lat, load_restrictions(restrictions_path))
     print(f"{restricted} edges inside restricted zones", file=sys.stderr)
     zones = load_zones(zones_path)
@@ -604,10 +648,13 @@ def build(src, zones_path=None, bbox=None, restrictions_path=None):
             "lon": [round(x * 1e6) for x in node_lon],
             "lat": [round(y * 1e6) for y in node_lat],
             "zone": node_flags,
+            "sig": [1 if nid in c.signals else 0 for nid in node_osm_id],
         },
+        "signals": {"e": list(sig_edges.keys()), "f": list(sig_edges.values())},
         "edges": dict(E),
     }
     print(f"{links} short footway links to bike paths made rideable", file=sys.stderr)
+    print(f"{len(c.signals)} traffic-light nodes, {len(sig_edges)} edges with lights inside", file=sys.stderr)
     print(f"graph: {len(node_lon)} nodes, {len(E['a'])} edges, "
           f"{sum(node_flags)} nodes in bike zones, {time.time()-t0:.1f}s", file=sys.stderr)
     return out

@@ -51,7 +51,9 @@ onmessage = async (ev) => {
     else if (m.type === 'route') {
       const main = run(m.from, m.to, m.options);
       let compare = null;
-      if (m.compareWith) compare = run(m.from, m.to, { ...m.options, rules: m.compareWith });
+      // the unrestricted route: what a rider would do with no turn rules and no lane arrows
+      if (m.compareWith === 'none') compare = run(m.from, m.to, { ...m.options, rules: 'none', laneArrows: false });
+      else if (m.compareWith) compare = run(m.from, m.to, { ...m.options, rules: m.compareWith });
       postMessage({ type: 'route', id: m.id, main, compare });
     }
   } catch (err) {

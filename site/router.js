@@ -14,6 +14,7 @@ export const F = {
   NO_ELECTRIC: 32768, // zone where electric vehicles are banned (e.g. Елагин остров park)
   RLANE_LEFT_FWD: 65536, RLANE_LEFT_BWD: 131072, // turn:lanes: the rightmost lane may turn left
   NO_VEHICLES: 262144, // zone no bicycle of any kind may enter, not even pushed (e.g. Елагин остров park)
+  RLANE_RIGHT_ONLY_FWD: 524288, RLANE_RIGHT_ONLY_BWD: 1048576, // approach whose right lane turns right only
 };
 
 // Vehicle profiles. The graph stores permissions and times for two base
@@ -54,6 +55,7 @@ export const DEFAULTS = {
   leftAngle: 40,        // degrees; a turn sharper than this to the left is a left turn
   leftAngleTurn: 25,    // ...or sharper than this, when a straighter way on exists (you leave your road)
   uturnAngle: 150,      // degrees
+  laneArrows: true,     // where the right lane may only turn right (turn:lanes), only go right
   allowWalk: false,     // true: may dismount and push the bike (left turns, footways)
   walkCrossings: false, // true: may dismount just to walk across pedestrian crossings (24.6.1)
   walkFactor: 1.6,      // pushing a bike is less pleasant than riding: weight on walking time
@@ -64,6 +66,7 @@ export const DEFAULTS = {
 
 const RIDE = 0, WALK = 1;
 const SAME_STREET_MAX_BEND = 30; // degrees
+const LIGHT_CLUSTER_M = 40;      // traffic lights closer than this along the route count as one
 // a square's name wraps round its corners: following it is not following a street
 const SQUARE_RE = /(^|\s)(площадь|пл\.)(\s|$)/i;
 const BEARING_FROM_M = 25, BEARING_REACH_M = 80; // a road's direction at a junction: between these distances along it
@@ -82,6 +85,10 @@ export class Graph {
     this.lon = Float64Array.from(n.lon, (v) => v / 1e6);
     this.lat = Float64Array.from(n.lat, (v) => v / 1e6);
     this.zone = Uint8Array.from(n.zone || new Array(this.N).fill(0));
+    // traffic lights: on graph nodes, and inside edges (‰ of the edge length from a to b)
+    this.nodeSig = Uint8Array.from(n.sig || new Array(this.N).fill(0));
+    this.edgeSig = new Map();
+    if (data.signals) data.signals.e.forEach((e, i) => this.edgeSig.set(e, data.signals.f[i].map((x) => x / 1000)));
     this.a = Int32Array.from(e.a);
     this.b = Int32Array.from(e.b);
     this.len = Float64Array.from(e.len, (v) => v / 10);
@@ -195,9 +202,24 @@ export class Graph {
    * last few metres before a junction; measuring further away gives the angle a rider
    * actually turns through. Cached per directed edge.
    */
-  farStart(de) {
-    if (!this._far) { this._far = new Int16Array(2 * this.M).fill(-1); }
-    let b = this._far[de];
+  farStart(de) { return this._farDir(de, true); }
+
+  /** Turn angle from the pieces' own directions (no look-ahead past short stubs): for adding up
+   *  the bends along a run of short pieces, where each piece must count for what it is. */
+  turnAngleLocal(din, dout) {
+    return ((this._farDir(dout, false) - this.farEnd(din) + 540) % 360) - 180;
+  }
+
+  /** Direction of travel arriving at the head of de, measured from BEARING_REACH_M back. */
+  farEnd(de) { return (this._farDir(de ^ 1, false) + 180) % 360; }
+
+  // ahead = true: the road we turn onto (may look past short stubs to where the branch really
+  // leads). ahead = false: looking back along the road we came from, where guessing a
+  // continuation could pick a road we did not come along, so only obvious continuations.
+  _farDir(de, ahead) {
+    const cache = ahead ? '_farA' : '_farB';
+    if (!this[cache]) this[cache] = new Int16Array(2 * this.M).fill(-1);
+    let b = this[cache][de];
     if (b >= 0) return b;
     // Walk along the road from the tail of de (continuing through plain bends, and through
     // junctions along the same non-square street) and take the direction between the points
@@ -232,14 +254,21 @@ export class Graph {
         }
         if (count === 1) nxt = only;
         else {
+          // follow the same (non-square) street if it carries on; otherwise the straightest way
+          // of the same kind, if it bends no more than 45° (where this branch really leads)
           const nmCur = this.names[this.nm[cur >> 1]];
-          let best = 999;
-          if (nmCur && !SQUARE_RE.test(nmCur)) for (let k = this.outStart[v]; k < this.outStart[v + 1]; k++) {
+          let best = 999, right = -1, rightA = -999;
+          for (let k = this.outStart[v]; k < this.outStart[v + 1]; k++) {
             const d = this.out[k];
-            if (d === (cur ^ 1) || this.nm[d >> 1] !== this.nm[cur >> 1]) continue;
-            const a = Math.abs(((this.startBearing(d) - this.endBearing(cur) + 540) % 360) - 180);
-            if (a < 30 && a < best) { best = a; nxt = d; }
+            if (d === (cur ^ 1) || ((this.fl[d >> 1] & F.ROAD) !== 0) !== isRoad || !this.canRide(d)) continue;
+            const sa = ((this.startBearing(d) - this.endBearing(cur) + 540) % 360) - 180, a = Math.abs(sa);
+            if (nmCur && !SQUARE_RE.test(nmCur) && this.nm[d >> 1] === this.nm[cur >> 1] && a < 30 && a < best) { best = a; nxt = d; }
+            if (a <= 60 && sa > rightA) { rightA = sa; right = d; }
           }
+          // looking ahead past a short stub (e.g. 15 m + 11 m pieces before the real road):
+          // follow its least-left way on (within 60° of straight). That never invents a left
+          // turn; if every way on goes left, the branch does too.
+          if (nxt < 0 && ahead && this.len[cur >> 1] < SHORT_MAX_M && right >= 0) nxt = right;
         }
       }
       if (nxt < 0) break;
@@ -258,12 +287,11 @@ export class Graph {
     else if (total > 3) { p = [x0, y0]; q = at(total); }
     if (!p || (p[0] === q[0] && p[1] === q[1])) b = this.startBearing(de);
     else b = Math.round((Math.atan2((q[0] - p[0]) * kx, q[1] - p[1]) * 180 / Math.PI + 360) % 360) % 360;
-    this._far[de] = b;
+    this[cache][de] = b;
     return b;
   }
 
-  /** Direction of travel arriving at the head of de, measured from BEARING_REACH_M back. */
-  farEnd(de) { return (this.farStart(de ^ 1) + 180) % 360; }
+
 
   /** Coordinates [[lon,lat],...] of a directed edge, optionally only the part from f0 to f1. */
   coords(de, f0 = 0, f1 = 1) {
@@ -411,7 +439,25 @@ export class Graph {
     // way on exists, a bend of leftAngleTurn or more to the left counts as a left turn.
     if (junction && ang < -o.leftAngleTurn && ang >= -o.leftAngle && this._straightestAt(din, v) !== dout)
       ang = -o.leftAngle - 1;
+    // Lane arrows: where the right-hand lane of this approach may only turn right, a cyclist at
+    // the right edge can only go the way it goes: the right-most way on (± 20°). Anything else
+    // means crossing lanes to the left.
+    if (junction && o.laneArrows && o.rules !== RULES.none && !this.zone[v] &&
+        (this.fl[din >> 1] & (din & 1 ? F.RLANE_RIGHT_ONLY_BWD : F.RLANE_RIGHT_ONLY_FWD)) &&
+        this.turnAngle(din, dout) < this._rightmostAt(din, v, o) - 20) return -1;
     return this._judge(ang, din, dout, v, o);
+  }
+
+  /** Angle of the right-most way on from din at v (roads and rideable ways, no U-turns). */
+  _rightmostAt(din, v, o) {
+    let best = -999;
+    for (let k = this.outStart[v]; k < this.outStart[v + 1]; k++) {
+      const d = this.out[k];
+      if (d === (din ^ 1) || !this.canRide(d) || !(this.fl[d >> 1] & F.ROAD)) continue;
+      const a = this.turnAngle(din, d);
+      if (Math.abs(a) <= o.uturnAngle && a > best) best = a;
+    }
+    return best;
   }
 
   /** The straightest way on from din at v, over all roads and rideable ways (any vehicle). */
@@ -436,7 +482,7 @@ export class Graph {
    * Returns the combined penalty or -1. Each single step must also be allowed.
    */
   comboCost(din, dmid, dout, o) {
-    const ang = ((this.turnAngle(din, dmid) + this.turnAngle(dmid, dout) + 540) % 360) - 180;
+    const ang = ((this.turnAngleLocal(din, dmid) + this.turnAngleLocal(dmid, dout) + 540) % 360) - 180;
     return this._judge(ang, din, dout, this.head(dmid), o);
   }
 
@@ -567,7 +613,7 @@ export class Graph {
         if (d2 === (dcur ^ 1) || blocked(d2) || rideCost[d2] < 0) continue;
         const t2 = this.turnCost(dcur, d2, w, o);
         if (t2 < 0) continue;
-        const a2 = this.turnAngle(dcur, d2), h2 = hCur + a2;
+        const a2 = this.turnAngleLocal(dcur, d2), h2 = hCur + a2;
         let reversed = false;
         for (const [dk, hk, ek] of hist) {
           if (lenSum - ek > REVERSAL_MAX_M || Math.abs(h2 - hk) <= o.uturnAngle) continue;
@@ -646,7 +692,7 @@ export class Graph {
           if (extra >= 0) {
             if (onTarget) offerOn(dout, base + extra, rc, s, RIDE);
             if (m === RIDE && (this._isShort(dout) || this._isConnector(dout))) {
-              const a1 = this.turnAngle(din, dout), conn = this._isConnector(dout);
+              const a1 = this.turnAngleLocal(din, dout), conn = this._isConnector(dout);
               const L1 = this.len[dout >> 1];
               throughConnectors(s, dout, base + extra + rc, [dout], [[din, 0, 0], [dout, a1, L1]], L1, conn ? a1 : null, conn ? din : -1);
             } else {
@@ -731,7 +777,31 @@ export class Graph {
       }
     }
     st.distM = st.rideM + st.walkM;
+    st.lights = this._countLights(legs);
     return st;
+  }
+
+  /**
+   * Traffic lights along the legs. Signal nodes within LIGHT_CLUSTER_M of each other count once
+   * (one intersection is often mapped with a light on every approach or crossing).
+   */
+  _countLights(legs) {
+    const at = [];
+    let pos = 0;
+    for (let i = 0; i < legs.length; i++) {
+      const { de, f0 = 0, f1 = 1 } = legs[i], e = de >> 1, L = this.len[e];
+      if (i === 0 && f0 === 0 && this.nodeSig[this.tail(de)]) at.push(pos);
+      for (const t of this.edgeSig.get(e) || []) {
+        const u = de & 1 ? 1 - t : t;
+        if (u >= f0 && u < f1) at.push(pos + (u - f0) * L);
+      }
+      pos += (f1 - f0) * L;
+      if (f1 >= 1 && this.nodeSig[this.head(de)]) at.push(pos);
+    }
+    at.sort((a, b) => a - b);
+    let n = 0, last = -Infinity;
+    for (const p of at) if (p - last > LIGHT_CLUSTER_M) { n++; last = p; }
+    return n;
   }
 
   /** GeoJSON of all bicycle infrastructure: kind = 'path' (separate) or 'lane' (on a road). */
@@ -823,7 +893,7 @@ function cutLine(pts, f0, f1) {
 }
 
 function emptyStats() {
-  return { distM: 0, rideM: 0, walkM: 0, infraM: 0, pavementM: 0, timeS: 0, dismounts: 0, lefts: 0, rights: 0, points: [], explored: 0 };
+  return { distM: 0, rideM: 0, walkM: 0, infraM: 0, pavementM: 0, timeS: 0, dismounts: 0, lights: 0, lefts: 0, rights: 0, points: [], explored: 0 };
 }
 
 export function haversine(lon1, lat1, lon2, lat2) {

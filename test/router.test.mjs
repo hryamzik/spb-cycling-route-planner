@@ -309,11 +309,12 @@ test('a left turn split over a short connector (-38° then -39°) is still a lef
   // exercise the multi-step logic with a single 40° threshold (by default the first 38° bend
   // off a road that carries straight on is already a left turn on its own)
   const o = { ...DEFAULTS, rules: RULES.y2027, leftAngleTurn: 40 };
-  assert.ok(G.turnCost(0, 4, id.J1, { ...DEFAULTS, rules: RULES.y2027 }) < 0, 'by default: leaving the main road 38° left is a left turn');
+  // (entering the connector is not a left turn by itself: it also leads to East street, bearing right)
   assert.ok(G.turnCost(0, 4, id.J1, o) >= 0 && G.turnCost(4, 6, id.J2, o) >= 0, 'each step alone looks allowed');
   assert.equal(G.comboCost(0, 4, 6, o), -1, 'but together they are a left turn');
   const from = G.snap(...ll([-100, 0])), to = G.snap(...ll([J2[0] + 75 * Math.sin(rad(13)), J2[1] + 75 * Math.cos(rad(13))]));
   assert.equal(G.route(from, to, { rules: RULES.y2027, leftAngleTurn: 40 }), null, 'no legal way in without dismounting');
+  assert.equal(G.route(from, to, { rules: RULES.y2027 }), null, 'nor with default settings');
   const free = G.route(from, to, { rules: RULES.none });
   assert.ok(free && legsUse(free, G, 2, 3), 'without the rule it goes through the connector');
   assert.ok(G.route(from, G.snap(...ll([J2[0] + 75 * Math.sin(rad(100)), J2[1] + 75 * Math.cos(rad(100))])), { rules: RULES.y2027, leftAngleTurn: 40 }), 'the gentle path east stays open');
@@ -507,6 +508,17 @@ test('a left fork whose road bends away 50 m on is a left turn (Биржевой
   assert.ok(G.turnAngle(0, 2) <= -25, `measured ${G.turnAngle(0, 2)}°`);
   assert.equal(G.route(G.snapAll(...ll(at(226, 75))), G.snapAll(...ll(at(357, 80, Zb))), { rules: RULES.y2027 }), null);
   assert.ok(G.route(G.snapAll(...ll(at(226, 75))), G.snapAll(...ll(at(64, 100))), { rules: RULES.y2027 }), 'the right fork stays open');
+});
+
+test('traffic lights are counted along the route, one per intersection', () => {
+  g.setProfile(PROFILES.bike);
+  const r0 = g.route(g.snapAll(LON0 + 0.5 * DLON, LAT0), g.snapAll(LON0 + 3.5 * DLON, LAT0), { rules: RULES.none });
+  assert.equal(r0.stats.lights, 2, 'Row 0: lights at columns 2 and 3');
+  // Row 4: lights at (4,1) and 20 m further on — one intersection
+  const r4 = g.route(g.snapAll(LON0 + 0.5 * DLON, LAT0 + 4 * DLAT), g.snapAll(LON0 + 1.8 * DLON, LAT0 + 4 * DLAT), { rules: RULES.none });
+  assert.equal(r4.stats.lights, 1, 'two signal nodes 20 m apart count once');
+  const none = g.route(g.snapAll(LON0 + 0.5 * DLON, LAT0 + 1 * DLAT), g.snapAll(LON0 + 3.5 * DLON, LAT0 + 1 * DLAT), { rules: RULES.none });
+  assert.equal(none.stats.lights, 0);
 });
 
 console.log(`\n${pass} tests passed`);

@@ -8,6 +8,7 @@ DLON, DLAT = 0.0027, 0.00135   # ~150 m each way at this latitude
 N = 5
 
 nodes, ways = [], []
+signals = set()
 
 
 def nid(i, j):
@@ -19,6 +20,9 @@ for i in range(N):
         nodes.append((nid(i, j), LON0 + j * DLON, LAT0 + i * DLAT))
 
 wid = 1
+signals.update({nid(0, 2), nid(0, 3), nid(4, 1)})
+nodes.append((8400, LON0 + 1 * DLON + 0.00036, LAT0 + 4 * DLAT))   # ~20 m east of (4,1)
+signals.add(8400)
 # east-west streets (rows), north-south streets (cols)
 for i in range(N):
     tags = {"highway": "residential", "name": f"Row {i}"}
@@ -30,7 +34,10 @@ for i in range(N):
     if i == 3:
         # a park alley: bicycles not allowed (walk), СИМ may ride it (24.21)
         tags = {"highway": "footway", "name": "Park alley"}
-    ways.append((wid, [nid(i, j) for j in range(N)], tags)); wid += 1
+    refs = [nid(i, j) for j in range(N)]
+    if i == 4:
+        refs.insert(2, 8400)
+    ways.append((wid, refs, tags)); wid += 1
 for j in range(N):
     tags = {"highway": "residential", "name": f"Col {j}"}
     if j == 0:
@@ -72,7 +79,11 @@ ways.append((wid, [8300, 8301], {"highway": "cycleway", "name": "Far bike path"}
 with open(sys.argv[1], "w", encoding="utf-8") as f:
     f.write("<?xml version='1.0' encoding='UTF-8'?>\n<osm version='0.6' generator='fixture'>\n")
     for n, lon, lat in nodes:
-        f.write(f"  <node id='{n}' version='1' lat='{lat:.7f}' lon='{lon:.7f}'/>\n")
+        if n in signals:
+            f.write(f"  <node id='{n}' version='1' lat='{lat:.7f}' lon='{lon:.7f}'>"
+                    f"<tag k='highway' v='traffic_signals'/></node>\n")
+        else:
+            f.write(f"  <node id='{n}' version='1' lat='{lat:.7f}' lon='{lon:.7f}'/>\n")
     for w, refs, tags in ways:
         f.write(f"  <way id='{w}' version='1'>\n")
         for r in refs:

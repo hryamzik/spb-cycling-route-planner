@@ -113,7 +113,16 @@ map.on('click', (e) => {
   }
 });
 
-for (const el of document.querySelectorAll('input:not(#showInfra)')) el.addEventListener('change', request);
+// speed and waiting time only change the numbers, not the route
+for (const el of document.querySelectorAll('input:not(#showInfra):not(#speed):not(#lightWait), select')) el.addEventListener('change', request);
+const showSpeed = () => {
+  $('speedOut').textContent = `${$('speed').value} км/ч`;
+  const w = Number($('lightWait').value);
+  $('lightWaitOut').textContent = w === 0 ? 'не учитывать' : `${String(w).replace('.', ',')} мин`;
+  if (lastResult) draw(lastResult);
+};
+$('speed').addEventListener('input', showSpeed);
+$('lightWait').addEventListener('input', showSpeed);
 $('dismount').addEventListener('input', () => { $('dismountOut').textContent = $('dismount').value; });
 $('infraPref').addEventListener('input', () => { $('infraPrefOut').textContent = `×${Number($('infraPref').value).toFixed(1)}`; });
 $('showInfra').addEventListener('change', () => {
@@ -151,6 +160,7 @@ function options() {
     profile: document.querySelector('input[name=profile]:checked').value,
     infraPreference: Number($('infraPref').value),
     allowWalk: $('allowWalk').checked,
+    laneArrows: $('laneArrows').checked,
     walkCrossings: $('walkCrossings').checked || $('allowWalk').checked,
     avoidMovableBridges: $('bridges').checked,
     pathsExempt: $('paths').checked,
@@ -163,7 +173,8 @@ function request() {
   if (!start || !end) return;
   if (!ready) { status('Граф ещё загружается — маршрут построится автоматически.'); return; }
   const o = options();
-  const compareWith = $('compare').checked && o.rules !== 'legacy' ? 'legacy' : null;
+  const sel = $('compareWith').value;
+  const compareWith = sel && sel !== o.rules ? sel : null;
   status('Считаю маршрут…');
   worker.postMessage({ type: 'route', id: ++reqId, from: start, to: end, options: o, compareWith });
 }
@@ -181,8 +192,20 @@ function clearRoute() {
   $('result').hidden = true;
 }
 
+/** Travel time: riding at the chosen speed, walking at 4.5 km/h, dismounting, and every light. */
+function eta(st) {
+  const o = options();
+  const v = Number($('speed').value) / 3.6, wait = Number($('lightWait').value) * 60;
+  const ride = st.rideM / v, walk = st.walkM / (4.5 / 3.6);
+  const dismount = st.dismounts * (o.dismountPenalty + o.remountPenalty) / 10;
+  const lights = st.lights * wait;
+  return { total: ride + walk + dismount + lights, lights };
+}
+
 function summary(st) {
-  const parts = [`${km(st.distM)} · ${min(st.timeS)}`];
+  const t = eta(st);
+  const parts = [`<span class="big">${km(st.distM)} · ${min(t.total)}</span> · 🚦 ${st.lights}` +
+    (t.lights > 0 ? ` <span class="small">(из них светофоры до ${min(t.lights)})</span>` : '')];
   if (st.rideM > 0) {
     const pct = (m) => Math.round((100 * m) / st.distM);
     let infra = `по велоинфраструктуре ${pct(st.infraM)}%`;
@@ -220,12 +243,17 @@ function draw(m) {
   $('rStats').innerHTML = summary(main.stats);
   const showCmp = compare && !compare.error;
   $('cmpRow').hidden = !showCmp;
+  const cmpName = RULE_NAMES[$('compareWith').value] || '';
+  $('cTitle').textContent = cmpName;
+  $('cmpLegend').textContent = cmpName.toLowerCase();
   if (showCmp) {
     $('cStats').innerHTML = summary(compare.stats);
-    const dt = main.stats.timeS - compare.stats.timeS, dd = main.stats.distM - compare.stats.distM;
-    $('delta').textContent = Math.abs(dt) < 30
-      ? 'Новые правила почти не влияют на этот маршрут.'
-      : `Новые правила: ${dt > 0 ? '+' : '−'}${min(Math.abs(dt))}, ${dd >= 0 ? '+' : '−'}${km(Math.abs(dd))}.`;
+    const dt = eta(main.stats).total - eta(compare.stats).total, dd = main.stats.distM - compare.stats.distM;
+    const dl = main.stats.lights - compare.stats.lights;
+    $('delta').textContent = Math.abs(dt) < 30 && Math.abs(dd) < 50
+      ? 'Ограничения почти не влияют на этот маршрут.'
+      : `Цена ограничений: ${dt >= 0 ? '+' : '−'}${min(Math.abs(dt))}, ${dd >= 0 ? '+' : '−'}${km(Math.abs(dd))}` +
+        (dl ? `, светофоров ${dl > 0 ? '+' : '−'}${Math.abs(dl)}` : '') + '.';
   } else {
     $('delta').textContent = '';
   }
