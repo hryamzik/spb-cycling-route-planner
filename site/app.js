@@ -59,7 +59,9 @@ map.on('style.load', () => { addLayers(); if (infraData) map.getSource('infra').
 
 // ---------------------------------------------------------------- worker
 
-const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
+// Always load the current worker and router: browsers cache module workers aggressively, and a
+// stale router next to a fresh app.js gives wrong numbers. The worker passes the same stamp on.
+const worker = new Worker(new URL(`./worker.js?v=${Date.now()}`, import.meta.url), { type: 'module' });
 let ready = false, reqId = 0, lastResult = null, infraData = null;
 
 worker.onmessage = (ev) => {
@@ -198,13 +200,13 @@ function eta(st) {
   const v = Number($('speed').value) / 3.6, wait = Number($('lightWait').value) * 60;
   const ride = st.rideM / v, walk = st.walkM / (4.5 / 3.6);
   const dismount = st.dismounts * (o.dismountPenalty + o.remountPenalty) / 10;
-  const lights = st.lights * wait;
+  const lights = (st.lights || 0) * wait;
   return { total: ride + walk + dismount + lights, lights };
 }
 
 function summary(st) {
   const t = eta(st);
-  const parts = [`<span class="big">${km(st.distM)} · ${min(t.total)}</span> · 🚦 ${st.lights}` +
+  const parts = [`<span class="big">${km(st.distM)} · ${min(t.total)}</span> · 🚦 ${st.lights ?? '?'}` +
     (t.lights > 0 ? ` <span class="small">(из них светофоры до ${min(t.lights)})</span>` : '')];
   if (st.rideM > 0) {
     const pct = (m) => Math.round((100 * m) / st.distM);
@@ -249,7 +251,7 @@ function draw(m) {
   if (showCmp) {
     $('cStats').innerHTML = summary(compare.stats);
     const dt = eta(main.stats).total - eta(compare.stats).total, dd = main.stats.distM - compare.stats.distM;
-    const dl = main.stats.lights - compare.stats.lights;
+    const dl = (main.stats.lights || 0) - (compare.stats.lights || 0);
     $('delta').textContent = Math.abs(dt) < 30 && Math.abs(dd) < 50
       ? 'Ограничения почти не влияют на этот маршрут.'
       : `Цена ограничений: ${dt >= 0 ? '+' : '−'}${min(Math.abs(dt))}, ${dd >= 0 ? '+' : '−'}${km(Math.abs(dd))}` +

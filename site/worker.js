@@ -1,5 +1,7 @@
 // Routing runs here so the map stays responsive while the graph loads.
-import { Graph, RULES } from './router.js';
+// The router is loaded with the same cache-busting stamp as this worker's own URL (see app.js).
+// No top-level await: the message handler must exist before the first message arrives.
+const routerReady = import(`./router.js${self.location.search}`);
 
 let graph = null;
 
@@ -17,6 +19,7 @@ async function load(url) {
     if (chunks.length % 20 === 0) postMessage({ type: 'progress', got, total });
   }
   const text = new TextDecoder().decode(await new Blob(chunks).arrayBuffer());
+  const { Graph } = await routerReady;
   graph = new Graph(JSON.parse(text));
   postMessage({ type: 'ready', nodes: graph.N, edges: graph.M, built: graph.built });
 }
@@ -61,4 +64,3 @@ onmessage = async (ev) => {
   }
 };
 
-export const rulesList = Object.values(RULES);
