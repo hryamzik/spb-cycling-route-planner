@@ -537,6 +537,11 @@ export class Graph {
     return (this.fl[unnamed >> 1] & F.ROAD) === 0;
   }
 
+  /** Angle between two pieces exactly where they meet (bearings over their end 15 m). */
+  _vtx(din, dout) { return ((this.startBearing(dout) - this.endBearing(din) + 540) % 360) - 180; }
+  /** How much a piece bends between its start and its end. */
+  _bend(de) { return ((this.endBearing(de) - this.startBearing(de) + 540) % 360) - 180; }
+
   /** Any short edge: a reversal made through a run of these may be a U-turn. */
   _isShort(de) { return this.len[de >> 1] < SHORT_MAX_M; }
 
@@ -643,7 +648,10 @@ export class Graph {
         if (d2 === (dcur ^ 1) || blocked(d2) || rideCost[d2] < 0) continue;
         const t2 = this.turnCost(dcur, d2, w, o);
         if (t2 < 0) continue;
-        const a2 = this.turnAngleLocal(dcur, d2), h2 = hCur + a2;
+        // heading change summed from the real geometry: the angle at each node plus the bend
+        // inside each piece. (Far bearings look 25–80 m ahead and behind, so on a curving road
+        // made of short pieces they count the same curve again at every node.)
+        const a2 = this._vtx(dcur, d2), h2 = hCur + a2;
         let reversed = false;
         for (const [dk, hk, ek] of hist) {
           if (lenSum - ek > REVERSAL_MAX_M || Math.abs(h2 - hk) <= o.uturnAngle) continue;
@@ -660,9 +668,9 @@ export class Graph {
         if (dstList) offerOn(d2, cost + t2, rideCost[d2], s, RIDE, chain);
         const L = lenSum + this.len[d2 >> 1];
         if ((this._isShort(d2) || this._isConnector(d2)) && chain.length < CHAIN_MAX && L <= CHAIN_MAX_M) {
-          const isConn = this._isConnector(d2);
-          throughConnectors(s, d2, c, [...chain, d2], [...hist, [d2, h2, L]], L,
-            isConn ? (connSum !== null ? connSum + a2 : a2) : null, isConn ? (connSum !== null ? connDin : dcur) : -1);
+          const isConn = this._isConnector(d2), b2 = this._bend(d2);
+          throughConnectors(s, d2, c, [...chain, d2], [...hist, [d2, h2 + b2, L]], L,
+            isConn ? (connSum !== null ? connSum + a2 + b2 : a2 + b2) : null, isConn ? (connSum !== null ? connDin : dcur) : -1);
         } else push(d2 * 2 + RIDE, c, s, chain);
       }
       if (!dstSnap && w === dst) push(dcur * 2 + RIDE, cost, s, chain.length > 1 ? chain.slice(0, -1) : null);
@@ -722,7 +730,7 @@ export class Graph {
           if (extra >= 0) {
             if (onTarget) offerOn(dout, base + extra, rc, s, RIDE);
             if (m === RIDE && (this._isShort(dout) || this._isConnector(dout))) {
-              const a1 = this.turnAngleLocal(din, dout), conn = this._isConnector(dout);
+              const a1 = this._vtx(din, dout) + this._bend(dout), conn = this._isConnector(dout);
               const L1 = this.len[dout >> 1];
               throughConnectors(s, dout, base + extra + rc, [dout], [[din, 0, 0], [dout, a1, L1]], L1, conn ? a1 : null, conn ? din : -1);
             } else {

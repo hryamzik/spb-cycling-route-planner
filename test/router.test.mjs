@@ -553,3 +553,21 @@ test('reachability map: no detours without rules; with the 2027 rules some stree
   const e = g.route(src, null, { ...DEFAULTS, rules: RULES.y2027, explore: true });
   assert.ok(e.edm.some((d) => d < Infinity));
 });
+
+test('a road curving gently past several short pieces is not a U-turn (набережная Карповки)', () => {
+  // an embankment bending 66° in total over four short pieces between courtyard entrances
+  const rad = (d) => d * Math.PI / 180;
+  const pts = [[0, 0]], heads = [90, 100, 120, 140, 156];
+  const lens = [60, 22, 23, 20, 80];
+  for (let i = 0; i < heads.length; i++) { const [x, y] = pts[i]; pts.push([x + lens[i] * Math.sin(rad(heads[i])), y + lens[i] * Math.cos(rad(heads[i]))]); }
+  const nodes = Object.fromEntries(pts.map((p, i) => [`N${i}`, p]));
+  const edges = pts.slice(1).map((_, i) => [`N${i}`, `N${i + 1}`, 'Embankment']);
+  // a courtyard lane at every inner node, so the short pieces are junction connectors
+  for (let i = 1; i < pts.length - 1; i++) { nodes[`C${i}`] = [pts[i][0] + 30, pts[i][1] + 30]; edges.push([`N${i}`, `C${i}`, '']); }
+  const { graph: G, ll } = mini(nodes, edges);
+  G.setProfile(PROFILES.bike);
+  const from = G.snap(...ll([20, 0])), to = G.snap(...ll(pts[5].map((v, j) => (v + pts[4][j]) / 2)));
+  const r = G.route(from, to, { rules: RULES.y2027, allowWalk: false });
+  assert.ok(r, 'reachable by riding straight along');
+  assert.ok(r.stats.distM < 230, `no detour: ${r.stats.distM}`);
+});
